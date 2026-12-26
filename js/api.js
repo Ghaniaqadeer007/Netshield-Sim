@@ -1,55 +1,145 @@
 /**
- * @fileoverview NetShield Sim - API Adapter Layer
- * Exposes async functions mirroring future Flask REST API endpoints.
- * Currently backed by local in-browser simulation modules.
- * Set CONFIG.USE_BACKEND = true when connecting a live Flask server.
+ * @fileoverview NetShield Sim - Flask REST API Client Adapter
+ * Connects the browser UI to the Python Flask + NetworkX + JSON backend (/api/*),
+ * with seamless fallback to local in-browser simulation when the backend is offline.
  */
 
-import { getState, addLog } from './state.js';
+import { getState, setTopology, addLog } from './state.js';
 import { findShortestPath } from './routing.js';
-import { startAttack, applyFirewallBlock } from './security.js';
-import { saveTopologyToSlot, loadTopologyFromSlot, getSavedTopologies } from './storage.js';
+import {
+  saveTopologyToSlot,
+  loadTopologyFromSlot,
+  getSavedTopologies,
+  deleteTopologySlot
+} from './storage.js';
+
+function resolveApiBaseUrl() {
+  if (typeof window !== 'undefined' && window.location && window.location.protocol.startsWith('http')) {
+    return '/api';
+  }
+  return 'http://localhost:5000/api';
+}
 
 export const CONFIG = {
-  USE_BACKEND: false,
-  API_BASE_URL: 'http://localhost:5000/api'
+  USE_BACKEND: true,
+  API_BASE_URL: resolveApiBaseUrl()
 };
 
-/**
- * Saves a topology configuration.
- * Mirrors: POST /api/topologies
- * @param {object} topology 
- * @returns {Promise<{ success: boolean, id: string }>}
- */
-export async function saveTopology(topology) {
-  if (CONFIG.USE_BACKEND) {
-    /* Example Flask fetch implementation:
-    const response = await fetch(`${CONFIG.API_BASE_URL}/topologies`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(topology)
-    });
-    return await response.json();
-    */
-  }
+let backendOnline = false;
+let activeSessionId = null;
+let backendInfo = null;
 
-  const slotName = topology.name || `Topology-${Date.now()}`;
-  const success = saveTopologyToSlot(slotName);
-  return { success, id: slotName };
+export function isBackendOnline() {
+  return backendOnline;
+}
+
+export function getActiveSessionId() {
+  return activeSessionId;
+}
+
+export function getBackendInfo() {
+  return backendInfo;
+}
+
+async function apiRequest(path, options = {}) {
+  const url = `${CONFIG.API_BASE_URL}${path}`;
+  const response = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    ...options
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || `API error ${response.status}`);
+  }
+  return data;
 }
 
 /**
- * Loads a topology configuration by ID.
- * Mirrors: GET /api/topologies/:id
- * @param {string} id 
- * @returns {Promise<object|null>}
+ * Checks whether the Flask + NetworkX backend is reachable.
+ * GET /api/health
+ */
+export async function checkBackendHealth() {
+  if (!CONFIG.USE_BACKEND) {
+    backendOnline = false;
+    return null;
+  }
+  try {
+    const data = await apiRequest('/health', { method: 'GET' });
+    backendOnline = data && data.status === 'ok';
+    backendInfo = data;
+    return data;
+  } catch {
+    backendOnline = false;
+    backendInfo = null;
+    return null;
+  }
+}
+
+/**
+ * Starts a simulation session on the Flask backend.
+ * POST /api/sessions
+ */
+export async function startSession(topologyName = 'Office Network', settings = {}) {
+  if (!CONFIG.USE_BACKEND || !backendOnline) return null;
+  try {
+    const data = await apiRequest('/sessions', {
+      method: 'POST',
+      body: JSON.stringify({ topologyName, settings })
+    });
+    activeSessionId = data?.session?.session_id || null;
+    return data.session;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Saves a topology configuration to Flask JSON storage (and mirrors locally).
+ * POST /api/topologies
+ */
+export async function saveTopology(slotName, topology) {
+  const name = (slotName || topology?.name || `Topology-${Date.now()}`).trim();
+  // Always keep local fallback copy too
+  saveTopologyToSlot(name);
+
+  if (CONFIG.USE_BACKEND && backendOnline) {
+    try {
+      const state = getState();
+      const payload = topology || {
+        name,
+        nodes: state.nodes,
+        links: state.links,
+        firewallRules: state.firewallRules
+      };
+      const data = await apiRequest('/topologies', {
+        method: 'POST',
+        body: JSON.stringify({ id: name, name, topology: payload })
+      });
+      return { success: Boolean(data.success), id: data.id || name, source: 'backend' };
+    } catch (err) {
+      console.warn('Backend topology save failed, kept local copy:', err);
+    }
+  }
+
+  return { success: true, id: name, source: 'local' };
+}
+
+/**
+ * Loads a topology configuration by ID from Flask JSON storage or local fallback.
+ * GET /api/topologies/:id
  */
 export async function loadTopology(id) {
-  if (CONFIG.USE_BACKEND) {
-    /*
-    const response = await fetch(`${CONFIG.API_BASE_URL}/topologies/${encodeURIComponent(id)}`);
-    return await response.json();
-    */
+  if (CONFIG.USE_BACKEND && backendOnline) {
+    try {
+      const data = await apiRequest(`/topologies/${encodeURIComponent(id)}`, { method: 'GET' });
+      if (data && data.topology) {
+        setTopology(data.topology);
+        addLog('network', `Loaded topology "${data.entry?.name || id}" from Flask JSON store.`);
+        return data.topology;
+      }
+    } catch (err) {
+      console.warn('Backend topology load failed, trying local slot:', err);
+    }
   }
 
   const topologies = getSavedTopologies();
@@ -62,135 +152,245 @@ export async function loadTopology(id) {
 }
 
 /**
- * Lists all saved topologies.
- * Mirrors: GET /api/topologies
- * @returns {Promise<Array<{ id: string, name: string, savedAt: string, nodeCount: number }>>}
+ * Lists all saved topologies from Flask JSON storage (merged with any local-only slots).
+ * GET /api/topologies
  */
 export async function listTopologies() {
-  if (CONFIG.USE_BACKEND) {
-    /*
-    const response = await fetch(`${CONFIG.API_BASE_URL}/topologies`);
-    return await response.json();
-    */
+  const merged = new Map();
+
+  // Add local slots first
+  const localTopologies = getSavedTopologies();
+  for (const key of Object.keys(localTopologies)) {
+    const item = localTopologies[key];
+    merged.set(key, {
+      id: key,
+      name: item.name,
+      savedAt: item.savedAt,
+      nodeCount: item.nodeCount,
+      linkCount: item.linkCount,
+      source: 'local'
+    });
   }
 
-  const topologies = getSavedTopologies();
-  return Object.keys(topologies).map(key => ({
-    id: key,
-    name: topologies[key].name,
-    savedAt: topologies[key].savedAt,
-    nodeCount: topologies[key].nodeCount,
-    linkCount: topologies[key].linkCount
-  }));
+  if (CONFIG.USE_BACKEND && backendOnline) {
+    try {
+      const data = await apiRequest('/topologies', { method: 'GET' });
+      if (Array.isArray(data.topologies)) {
+        for (const item of data.topologies) {
+          merged.set(item.id, { ...item, source: 'backend' });
+        }
+      }
+    } catch (err) {
+      console.warn('Backend listTopologies failed, using local list:', err);
+    }
+  }
+
+  return Array.from(merged.values());
 }
 
 /**
- * Computes shortest path between two nodes.
- * Mirrors: POST /api/route
- * @param {object} topology 
- * @param {string} sourceId 
- * @param {string} targetId 
- * @returns {Promise<{ path: string[], totalCost: number, hops: number }|null>}
+ * Deletes a saved topology slot from backend JSON storage and local storage.
+ * DELETE /api/topologies/:id
+ */
+export async function deleteTopology(id) {
+  let deleted = deleteTopologySlot(id);
+  if (CONFIG.USE_BACKEND && backendOnline) {
+    try {
+      await apiRequest(`/topologies/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      deleted = true;
+    } catch {
+      // Slot might only exist locally
+    }
+  }
+  return deleted;
+}
+
+/**
+ * Computes shortest path between two nodes using Flask + NetworkX Dijkstra,
+ * falling back to local JS Dijkstra if offline.
+ * POST /api/route
  */
 export async function computeRoute(topology, sourceId, targetId) {
-  if (CONFIG.USE_BACKEND) {
-    /*
-    const response = await fetch(`${CONFIG.API_BASE_URL}/route`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ topology, source: sourceId, destination: targetId })
-    });
-    return await response.json();
-    */
+  if (CONFIG.USE_BACKEND && backendOnline) {
+    try {
+      const data = await apiRequest('/route', {
+        method: 'POST',
+        body: JSON.stringify({
+          topology,
+          source: sourceId,
+          destination: targetId,
+          sessionId: activeSessionId,
+          logPacket: true
+        })
+      });
+      if (!data.reachable) return null;
+      return {
+        path: data.path,
+        linkIds: data.linkIds,
+        totalCost: data.totalCost,
+        hops: data.hops,
+        stepDetails: data.stepDetails,
+        engine: data.engine || 'networkx-dijkstra',
+        computeTimeMs: data.computeTimeMs
+      };
+    } catch (err) {
+      console.warn('Backend /api/route failed, falling back to local Dijkstra:', err);
+    }
   }
 
   return findShortestPath(topology.nodes, topology.links, sourceId, targetId);
 }
 
 /**
- * Triggers a simulated network attack.
- * Mirrors: POST /api/attacks
- * @param {{ type: 'flood'|'scan', sourceNodeId: string, targetNodeId: string, intensity: string }} param0 
- * @returns {Promise<{ success: boolean }>}
+ * Logs & evaluates a simulated attack on the Flask Security Engine.
+ * POST /api/attacks
  */
-export async function triggerAttack({ type, sourceNodeId, targetNodeId, intensity = 'medium' }) {
-  if (CONFIG.USE_BACKEND) {
-    /*
-    const response = await fetch(`${CONFIG.API_BASE_URL}/attacks`, {
+export async function recordAttackOnBackend({ type, sourceNode, targetNode, intensity = 'medium' }) {
+  if (!CONFIG.USE_BACKEND || !backendOnline) return null;
+  try {
+    return await apiRequest('/attacks', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type, sourceNodeId, targetNodeId, intensity })
+      body: JSON.stringify({
+        type,
+        sourceNode,
+        targetNode,
+        intensity,
+        autoDefense: false,
+        sessionId: activeSessionId
+      })
     });
-    return await response.json();
-    */
+  } catch {
+    return null;
   }
-
-  const success = startAttack({
-    type,
-    sourceId: sourceNodeId,
-    targetId: targetNodeId,
-    intensity
-  });
-  return { success };
 }
 
 /**
- * Retrieves alerts.
- * Mirrors: GET /api/alerts
- * @returns {Promise<Array<object>>}
+ * Marks an active attack stopped/mitigated on the Flask backend.
+ * POST /api/attacks/:id/stop
+ */
+export async function stopAttackOnBackend(attackId, status = 'stopped') {
+  if (!CONFIG.USE_BACKEND || !backendOnline || !attackId) return null;
+  try {
+    return await apiRequest(`/attacks/${encodeURIComponent(attackId)}/stop`, {
+      method: 'POST',
+      body: JSON.stringify({ status })
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Records a defense alert in the Flask JSON store.
+ * POST /api/alerts
+ */
+export async function syncAlertOnBackend(alert) {
+  if (!CONFIG.USE_BACKEND || !backendOnline) return null;
+  try {
+    return await apiRequest('/alerts', {
+      method: 'POST',
+      body: JSON.stringify({ ...alert, sessionId: activeSessionId })
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Updates an alert's mitigation status on the Flask backend.
+ * PATCH /api/alerts/:id
+ */
+export async function updateAlertOnBackend(alertId, updates) {
+  if (!CONFIG.USE_BACKEND || !backendOnline || !alertId) return null;
+  try {
+    return await apiRequest(`/alerts/${encodeURIComponent(alertId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates)
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Retrieves alerts from Flask JSON storage or local state.
+ * GET /api/alerts
  */
 export async function getAlerts() {
-  if (CONFIG.USE_BACKEND) {
-    /*
-    const response = await fetch(`${CONFIG.API_BASE_URL}/alerts`);
-    return await response.json();
-    */
+  if (CONFIG.USE_BACKEND && backendOnline) {
+    try {
+      const data = await apiRequest('/alerts', { method: 'GET' });
+      return data.alerts || [];
+    } catch {
+      // Fallback below
+    }
   }
-
-  const state = getState();
-  return state.alerts;
+  return getState().alerts;
 }
 
 /**
- * Applies a firewall defense rule.
- * Mirrors: POST /api/firewall
- * @param {object} rule 
- * @returns {Promise<{ success: boolean }>}
+ * Applies a firewall rule to the Flask JSON store.
+ * POST /api/firewall
  */
 export async function applyFirewallRule(rule) {
-  if (CONFIG.USE_BACKEND) {
-    /*
-    const response = await fetch(`${CONFIG.API_BASE_URL}/firewall`, {
+  if (!CONFIG.USE_BACKEND || !backendOnline) return { success: false };
+  try {
+    return await apiRequest('/firewall', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(rule)
+      body: JSON.stringify({ ...rule, sessionId: activeSessionId })
     });
-    return await response.json();
-    */
+  } catch {
+    return { success: false };
   }
-
-  applyFirewallBlock(rule.targetNodeId, rule.alertId, rule.reason);
-  return { success: true };
 }
 
 /**
- * Appends a log entry to the backend log repository.
- * Mirrors: POST /api/logs
- * @param {{ category: string, message: string }} entry 
- * @returns {Promise<{ success: boolean }>}
+ * Updates a firewall rule (enable/disable) on the Flask backend.
+ * PATCH /api/firewall/:id
+ */
+export async function updateFirewallRuleOnBackend(ruleId, updates) {
+  if (!CONFIG.USE_BACKEND || !backendOnline || !ruleId) return null;
+  try {
+    return await apiRequest(`/firewall/${encodeURIComponent(ruleId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates)
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Deletes a firewall rule from the Flask backend.
+ * DELETE /api/firewall/:id
+ */
+export async function deleteFirewallRuleOnBackend(ruleId) {
+  if (!CONFIG.USE_BACKEND || !backendOnline || !ruleId) return null;
+  try {
+    return await apiRequest(`/firewall/${encodeURIComponent(ruleId)}`, {
+      method: 'DELETE'
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Appends a log entry to the Flask JSON event log repository.
+ * POST /api/logs
  */
 export async function appendLog(entry) {
-  if (CONFIG.USE_BACKEND) {
-    /*
-    const response = await fetch(`${CONFIG.API_BASE_URL}/logs`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(entry)
-    });
-    return await response.json();
-    */
+  if (CONFIG.USE_BACKEND && backendOnline) {
+    try {
+      await apiRequest('/logs', {
+        method: 'POST',
+        body: JSON.stringify({ ...entry, sessionId: activeSessionId })
+      });
+      return { success: true };
+    } catch {
+      // Fallback below
+    }
   }
-
   addLog(entry.category, entry.message);
   return { success: true };
 }

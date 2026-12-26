@@ -6,7 +6,7 @@
   <title>NetShield Sim: Interactive Network Simulation & Security Dashboard</title>
 
   <!-- Security: Content Security Policy -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data:; script-src 'self' 'unsafe-inline'; connect-src 'self' data:;">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data:; script-src 'self' 'unsafe-inline'; connect-src 'self' data: http://localhost:5000 http://127.0.0.1:5000;">
 
   <!-- Google Fonts: Inter & JetBrains Mono -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -755,7 +755,7 @@
     </button>
   </div>
 
-  <!-- NetShield Sim Application Bundle (Supports file:// and http://) -->
-  <script src="js/bundle.js"></script>
+  <!-- NetShield Sim ES6 Application Entry (Connected to Flask + NetworkX API) -->
+  <script type="module" src="js/main.js"></script>
 </body>
 </html>

@@ -5,7 +5,7 @@
  */
 
 import { getState, getNode, getLink, recomputeHealth, addLog, notify, pushHistory } from './state.js';
-import { findShortestPath } from './routing.js';
+import { computeRoute } from './api.js';
 import { showToast } from './utils.js';
 
 /**
@@ -70,7 +70,7 @@ export function toggleNodePower(nodeId) {
 /**
  * Checks if the currently displayed path was affected by a fault, and triggers Dijkstra re-calculation.
  */
-export function checkAndRerouteActivePath() {
+export async function checkAndRerouteActivePath() {
   const state = getState();
   const currentRoute = state.ui.lastComputedRoute;
   if (!currentRoute || !currentRoute.path || currentRoute.path.length < 2) return;
@@ -78,7 +78,7 @@ export function checkAndRerouteActivePath() {
   const srcId = currentRoute.path[0];
   const dstId = currentRoute.path[currentRoute.path.length - 1];
 
-  const newRoute = findShortestPath(state.nodes, state.links, srcId, dstId);
+  const newRoute = await computeRoute({ nodes: state.nodes, links: state.links }, srcId, dstId);
 
   if (newRoute) {
     const isDifferent = JSON.stringify(newRoute.path) !== JSON.stringify(currentRoute.path);

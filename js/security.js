@@ -8,10 +8,20 @@ import { getState, getNode, updateSim, addAlert, updateAlert, recomputeHealth, a
 import { findShortestPath } from './routing.js';
 import { sendPacket, clearAllPackets } from './packets.js';
 import { showToast, generateId, formatTime } from './utils.js';
+import {
+  recordAttackOnBackend,
+  stopAttackOnBackend,
+  syncAlertOnBackend,
+  updateAlertOnBackend,
+  applyFirewallRule,
+  updateFirewallRuleOnBackend,
+  deleteFirewallRuleOnBackend
+} from './api.js';
 
 let attackTimer = null;
 let trafficMeterTimer = null;
 let defenseTimeout = null;
+let currentBackendAttackId = null;
 
 const FLOOD_THRESHOLD_RPS = 100;
 const SCAN_THRESHOLD_PORTS = 15;
@@ -72,8 +82,17 @@ export function startAttack({ type = 'flood', sourceId, targetId, intensity = 'm
   recomputeHealth();
   notify('ATTACK_STARTED', { type, sourceId, targetId });
 
-  const attackerName = attackerNode.label;
-  const targetName = targetNode.label;
+  // Sync attack start to Flask Security Engine (non-blocking)
+  recordAttackOnBackend({
+    type,
+    sourceNode: { id: attackerNode.id, label: attackerNode.label, ip: attackerNode.ip },
+    targetNode: { id: targetNode.id, label: targetNode.label, ip: targetNode.ip },
+    intensity
+  }).then((res) => {
+    if (res?.attack?.attack_id) {
+      currentBackendAttackId = res.attack.attack_id;
+    }
+  });
 
   if (type === 'flood') {
     startFloodSimulation(attackerNode, targetNode, route, intensity);
@@ -122,18 +141,27 @@ function startFloodSimulation(attacker, target, route, intensity) {
     // Detection Check
     if (currentRps >= FLOOD_THRESHOLD_RPS && !alertTriggered) {
       alertTriggered = true;
+      const alertMsg = `Too much traffic (${currentRps} req/s) is hitting ${target.label}. This looks like a flood attack from ${attacker.label}.`;
       alertId = addAlert({
         type: 'flood',
         severity: 'critical',
         nodeId: target.id,
-        message: `Too much traffic (${currentRps} req/s) is hitting ${target.label}. This looks like a flood attack from ${attacker.label}.`
+        message: alertMsg
+      });
+      syncAlertOnBackend({
+        id: alertId,
+        attackId: currentBackendAttackId,
+        nodeId: target.id,
+        type: 'flood',
+        severity: 'critical',
+        message: alertMsg
       });
 
       // Automated Defense
       if (currentState.ui.autoDefense) {
         showToast('Anomaly detected! Automated defense will engage in 2 seconds...', 'warning');
         defenseTimeout = setTimeout(() => {
-          applyFirewallBlock(attacker.id, alertId, 'Automated defense rule: Flood DoS mitigation.');
+          applyFirewallBlock(attacker.id, alertId, 'Automated defense rule: Flood DoS mitigation.', 'block');
         }, 2000);
       } else {
         showToast(`Critical flood detected on ${target.label}! Auto-defense is OFF. Click "Block Now" to mitigate.`, 'danger', 6000);
@@ -176,17 +204,26 @@ function startPortScanSimulation(attacker, target, route, intensity) {
     // Detection Check: > 15 ports scanned
     if (scannedCount >= SCAN_THRESHOLD_PORTS && !alertTriggered) {
       alertTriggered = true;
+      const alertMsg = `${attacker.label} is checking many doors (ports) on ${target.label}, which may be a snooping attempt.`;
       alertId = addAlert({
         type: 'scan',
         severity: 'warning',
         nodeId: target.id,
-        message: `${attacker.label} is checking many doors (ports) on ${target.label}, which may be a snooping attempt.`
+        message: alertMsg
+      });
+      syncAlertOnBackend({
+        id: alertId,
+        attackId: currentBackendAttackId,
+        nodeId: target.id,
+        type: 'scan',
+        severity: 'warning',
+        message: alertMsg
       });
 
       if (currentState.ui.autoDefense) {
-        showToast('Port scan detected! Applying rate limit firewall in 2 seconds...', 'warning');
+        showToast('Port scan detected! Applying rate-limit firewall in 2 seconds...', 'warning');
         defenseTimeout = setTimeout(() => {
-          applyFirewallBlock(attacker.id, alertId, 'Automated defense rule: Suspicious port scan blocked.');
+          applyFirewallBlock(attacker.id, alertId, 'Automated defense rule: Suspicious port scan rate-limited.', 'rate-limit');
         }, 2000);
       } else {
         showToast(`Port scan detected on ${target.label}! Auto-defense is OFF. Click "Block Now" to mitigate.`, 'warning', 6000);
@@ -212,6 +249,11 @@ export function stopAttack() {
     defenseTimeout = null;
   }
 
+  if (currentBackendAttackId) {
+    stopAttackOnBackend(currentBackendAttackId, 'stopped');
+    currentBackendAttackId = null;
+  }
+
   updateSim({
     attack: null,
     trafficRps: 0,
@@ -227,56 +269,85 @@ export function stopAttack() {
  * @param {string} targetNodeId 
  * @param {string} [alertId] 
  * @param {string} [reason] 
+ * @param {'block'|'rate-limit'|'allow'} [actionType='block']
  */
-export function applyFirewallBlock(targetNodeId, alertId = null, reason = 'Firewall block rule') {
+export function applyFirewallBlock(targetNodeId, alertId = null, reason = 'Firewall block rule', actionType = 'block') {
   const state = getState();
   const node = getNode(targetNodeId);
   if (!node) return;
 
-  // Mark node as blocked in state
+  // Mark node as blocked/mitigated in state
   node.blocked = true;
 
   // Stop attack if this node was attacking
   if (state.sim.attack && state.sim.attack.sourceId === targetNodeId) {
+    if (currentBackendAttackId) {
+      stopAttackOnBackend(currentBackendAttackId, 'mitigated');
+      currentBackendAttackId = null;
+    }
     stopAttack();
   }
 
+  const displayAction = actionType === 'rate-limit' ? 'RATE-LIMIT' : 'DROP (Block)';
+
   // Create firewall rule entry
   const existingRule = state.firewallRules.find(r => r.targetNodeId === targetNodeId);
+  let rule = existingRule;
   if (!existingRule) {
-    const rule = {
+    rule = {
       id: generateId('rule'),
       targetNodeId,
       targetLabel: node.label,
       targetIp: node.ip,
-      action: 'DROP (Block)',
+      action: displayAction,
+      actionType,
       enabled: true,
+      priority: actionType === 'block' ? 10 : 20,
       reason,
       createdAt: new Date().toISOString()
     };
     state.firewallRules.unshift(rule);
   }
 
+  // Persist rule to Flask JSON store
+  applyFirewallRule({
+    id: rule.id,
+    targetNodeId,
+    targetLabel: node.label,
+    targetIp: node.ip,
+    action: actionType,
+    enabled: true,
+    priority: rule.priority || 10,
+    reason,
+    alertId
+  });
+
+  const mitigationMsg = actionType === 'rate-limit'
+    ? `Protected: ${node.label} was rate-limited.`
+    : `Protected: ${node.label} was blocked.`;
+
   // Update alert status if linked
   if (alertId) {
     updateAlert(alertId, {
       mitigated: true,
-      mitigationText: `Protected: ${node.label} was blocked.`
+      mitigationText: mitigationMsg
     });
+    updateAlertOnBackend(alertId, { mitigated: true, mitigationText: mitigationMsg });
   } else {
     // Mitigate any open alerts from this node
     state.alerts.forEach(a => {
       if (!a.mitigated && a.message.includes(node.label)) {
         updateAlert(a.id, {
           mitigated: true,
-          mitigationText: `Protected: ${node.label} was blocked.`
+          mitigationText: mitigationMsg
         });
+        updateAlertOnBackend(a.id, { mitigated: true, mitigationText: mitigationMsg });
       }
     });
   }
 
-  addLog('security', `[FIREWALL] Rule applied: ${node.label} (${node.ip}) has been blocked by the firewall.`);
-  showToast(`Firewall rule applied: ${node.label} has been blocked.`, 'success');
+  addLog('security', `[FIREWALL] Rule applied (${displayAction}): ${node.label} (${node.ip}) has been mitigated.`);
+  showToast(`Firewall rule applied (${displayAction}): ${node.label} mitigated.`, 'success');
 
   recomputeHealth();
   notify('FIREWALL_RULES_UPDATED');
@@ -299,6 +370,7 @@ export function toggleFirewallRule(ruleId) {
     notify('NODE_UPDATED', node);
   }
 
+  updateFirewallRuleOnBackend(ruleId, { enabled: rule.enabled });
   addLog('security', `Firewall rule ${rule.id} ${rule.enabled ? 'enabled' : 'disabled'}.`);
   showToast(`Firewall rule ${rule.enabled ? 'activated' : 'deactivated'}.`, 'info');
   recomputeHealth();
@@ -321,6 +393,7 @@ export function removeFirewallRule(ruleId) {
     notify('NODE_UPDATED', node);
   }
 
+  deleteFirewallRuleOnBackend(ruleId);
   addLog('security', `Firewall rule for ${rule.targetLabel} removed.`);
   showToast(`Firewall rule removed. ${rule.targetLabel} is unblocked.`, 'info');
   recomputeHealth();

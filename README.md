@@ -8,24 +8,24 @@ A browser-based interactive network topology builder, Dijkstra routing animator,
 
 ## 🚀 Quick Start (How to Run)
 
-Since NetShield Sim uses native ES6 JavaScript modules, it should be served with any static web server:
-
-### Option 1: Python HTTP Server (Built-in)
+### Option 1: Full-Stack Flask + NetworkX + JSON Backend (Recommended)
 ```bash
-# In the project directory:
+pip install -r requirements.txt
+python app.py
+```
+Then open your browser at **`http://localhost:5000`**.
+This serves both the web UI and the Flask REST API (`/api/*`) backed by **NetworkX** Dijkstra routing and **JSON file storage** in `data/store/` (no SQL database required).
+
+To run the automated test suite (routing, fault rerouting, security engine, JSON persistence, and NFR benchmarks):
+```bash
+python -m unittest discover -s tests -v
+```
+
+### Option 2: Frontend-Only Static Server (Offline Fallback Mode)
+```bash
 python -m http.server 8000
 ```
-Then open your browser at **`http://localhost:8000`**.
-
-### Option 2: Node.js `npx serve` or `http-server`
-```bash
-npx serve .
-# or
-npx http-server -p 8000
-```
-
-### Option 3: VS Code Live Server
-Right-click `index.html` in VS Code and select **"Open with Live Server"**.
+Then open your browser at **`http://localhost:8000`** (automatically falls back to in-browser JS Dijkstra and `localStorage`).
 
 ---
 

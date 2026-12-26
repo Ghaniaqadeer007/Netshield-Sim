@@ -45,8 +45,17 @@ import { initTutorial, startTutorial, closeWelcomeModal } from './tutorial.js';
 import { updateNodeProperties, updateLinkProperties, deleteNode, deleteLink } from './topology.js';
 import { getIcon } from './icons.js';
 import { showToast, formatTime, escapeHTML } from './utils.js';
-import { initCoverPage } from './cover.js';
+import { initCoverPage, hideCoverPage, showCoverPage } from './cover.js';
 import { DEFAULT_TOPOLOGY } from './default-topology.js';
+import {
+  checkBackendHealth,
+  startSession,
+  computeRoute,
+  saveTopology,
+  listTopologies,
+  loadTopology,
+  deleteTopology
+} from './api.js';
 
 // Active log filter category
 let currentLogFilter = 'all';
@@ -81,6 +90,14 @@ function bootstrap() {
   } else {
     loadSampleTopology();
   }
+
+  // Connect to Flask + NetworkX JSON backend if running
+  checkBackendHealth().then((health) => {
+    if (health) {
+      addLog('network', `Backend connected: ${health.service} (${health.routingEngine}, ${health.storage}).`);
+      startSession(getState().name);
+    }
+  });
 }
 
 if (typeof document !== 'undefined') {
@@ -468,7 +485,7 @@ function bindRoutingEvents() {
   const speedSlider = document.getElementById('routing-speed-slider');
   const compareCheck = document.getElementById('routing-compare-check');
 
-  sendBtn?.addEventListener('click', () => {
+  sendBtn?.addEventListener('click', async () => {
     const state = getState();
     const srcId = srcSelect?.value;
     const dstId = dstSelect?.value;
@@ -483,7 +500,7 @@ function bindRoutingEvents() {
       return;
     }
 
-    const route = findShortestPath(state.nodes, state.links, srcId, dstId);
+    const route = await computeRoute({ nodes: state.nodes, links: state.links }, srcId, dstId);
     if (!route) {
       showToast('No working path exists between the selected devices.', 'danger');
       addLog('packets', `Route calculation failed: destination unreachable from ${getNode(srcId)?.label}.`);
@@ -574,8 +591,11 @@ function renderRouteResultCard(route) {
   document.getElementById('route-stat-hops').textContent = route.hops;
   document.getElementById('route-stat-cost').textContent = route.totalCost;
 
+  const engineSuffix = route.engine === 'networkx-dijkstra'
+    ? ` (Computed by Flask NetworkX API in ${route.computeTimeMs ?? '<1'} ms)`
+    : '';
   document.getElementById('route-explanation-text').textContent =
-    'Dijkstra picked this path because its total cost is the lowest.';
+    `Dijkstra picked this path because its total cost is the lowest.${engineSuffix}`;
 
   // Step-by-step details
   const stepTableBody = document.getElementById('route-step-tbody');
@@ -934,10 +954,10 @@ function bindModalEvents() {
   document.getElementById('welcome-skip-btn')?.addEventListener('click', closeWelcomeModal);
 
   // Save Modal Confirm
-  document.getElementById('save-modal-confirm')?.addEventListener('click', () => {
+  document.getElementById('save-modal-confirm')?.addEventListener('click', async () => {
     const input = document.getElementById('save-slot-name');
     const slotName = input?.value.trim() || 'My Topology';
-    saveTopologyToSlot(slotName);
+    await saveTopology(slotName);
     document.getElementById('save-modal')?.classList.remove('open');
   });
 
@@ -949,48 +969,58 @@ function bindModalEvents() {
   });
 }
 
-function renderSavedTopologiesList() {
+async function renderSavedTopologiesList() {
   const container = document.getElementById('load-slots-list');
   if (!container) return;
 
-  const topologies = getSavedTopologies();
-  const keys = Object.keys(topologies);
+  const topologies = await listTopologies();
 
-  if (keys.length === 0) {
+  if (topologies.length === 0) {
     container.innerHTML = `
       <div style="font-size: var(--fs-xs); color: var(--text-muted); text-align: center; padding: 20px 0;">
-        No saved topologies found in your browser storage.
+        No saved topologies found.
       </div>
     `;
     return;
   }
 
-  container.innerHTML = keys.map(key => {
-    const item = topologies[key];
+  container.innerHTML = topologies.map(item => {
+    const safeId = escapeHTML(item.id).replace(/'/g, '&#39;');
+    const badge = item.source === 'backend' ? ' · JSON API' : ' · Local';
     return `
       <div style="display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--r-sm); margin-bottom: 8px;">
         <div>
           <div style="font-weight: 600; color: var(--text-primary);">${escapeHTML(item.name)}</div>
           <div style="font-size: 11px; color: var(--text-muted); font-family: var(--font-mono);">
-            ${item.nodeCount} devices · ${item.linkCount} cables · Saved: ${new Date(item.savedAt).toLocaleDateString()}
+            ${item.nodeCount} devices · ${item.linkCount} cables · Saved: ${new Date(item.savedAt).toLocaleDateString()}${badge}
           </div>
         </div>
         <div style="display: flex; gap: 8px;">
-          <button class="btn btn-primary btn-sm" onclick="window.loadSlot('${key}')">Load</button>
-          <button class="btn btn-secondary btn-sm" onclick="window.deleteSlot('${key}')">${getIcon('trash')}</button>
+          <button class="btn btn-primary btn-sm" onclick="window.loadSlot('${safeId}')">Load</button>
+          <button class="btn btn-secondary btn-sm" onclick="window.deleteSlot('${safeId}')">${getIcon('trash')}</button>
         </div>
       </div>
     `;
   }).join('');
 }
 
-window.loadSlot = function (slotName) {
-  loadTopologyFromSlot(slotName);
+window.loadSlot = async function (slotName) {
+  await loadTopology(slotName);
   fitToScreen();
   document.getElementById('load-modal')?.classList.remove('open');
 };
 
-window.deleteSlot = function (slotName) {
-  deleteTopologySlot(slotName);
-  renderSavedTopologiesList();
+window.deleteSlot = async function (slotName) {
+  await deleteTopology(slotName);
+  await renderSavedTopologiesList();
 };
+
+window.loadSampleTopology = loadSampleTopology;
+window.fitToScreen = fitToScreen;
+window.renderCanvas = renderCanvas;
+window.setTopology = setTopology;
+window.dismissCoverPage = hideCoverPage;
+window.showCoverPage = showCoverPage;
+window.sendPacket = sendPacket;
+window.startAttack = startAttack;
+window.stopAttack = stopAttack;

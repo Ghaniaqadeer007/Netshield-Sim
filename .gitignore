@@ -22,3 +22,10 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 *.log
+
+# Python / Runtime JSON store
+__pycache__/
+*.py[cod]
+.pytest_cache/
+data/store/*.json
+data/store/*.tmp

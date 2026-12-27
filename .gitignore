@@ -24,6 +24,7 @@ yarn-error.log*
 *.log
 
 # Python / Runtime JSON store
+venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/

@@ -32,10 +32,18 @@ Then open your browser at **`http://localhost:8000`** (automatically falls back 
 ## 📁 Folder & File Structure
 
 ```
-CN PROJECT/
+Netshield-Sim/
+├── app.py                      # Flask entry point serving the web UI and /api/* endpoints
 ├── index.html                  # Main application shell with CSP and accessible ARIA markup
+├── requirements.txt            # Python dependencies (Flask, NetworkX)
 ├── README.md                   # Setup guide, architectural overview, and feature checklist
 ├── DESIGN.md                   # Full design system, color tokens, and UI specs
+├── backend/
+│   ├── __init__.py
+│   ├── api.py                  # Flask REST API blueprint (/api/*)
+│   ├── routing_engine.py       # NetworkX Dijkstra shortest-path engine & benchmark
+│   ├── security_engine.py      # Backend attack evaluation, alert & firewall logic
+│   └── storage.py              # Thread-safe JSON file repository & schema validation
 ├── css/
 │   ├── tokens.css              # Design tokens ("Midnight Teal on White", typography, spacing)
 │   ├── base.css                # App shell, responsive breakpoints, layout grid
@@ -47,46 +55,41 @@ CN PROJECT/
 │   ├── state.js                # Single source of truth with pub/sub and undo/redo
 │   ├── topology.js             # Device placement, cable linking, grid snapping, auto-naming
 │   ├── canvas.js               # SVG rendering, pan, zoom (50%-200%), drag-and-drop, context menus
-│   ├── routing.js              # Dijkstra algorithm with Binary Min-Heap (<500ms for 100+ nodes)
+│   ├── routing.js              # In-browser Dijkstra fallback with Binary Min-Heap (<500ms for 100+ nodes)
 │   ├── packets.js              # requestAnimationFrame packet engine with mid-flight rerouting
 │   ├── faults.js               # Cable cutting, device power toggles, dynamic path recalculation
 │   ├── security.js             # DoS Flood & Port Scan simulation, anomaly detection, firewall
-│   ├── api.js                  # Adapter layer mirroring Flask REST endpoints
-│   ├── storage.js              # LocalStorage slots, JSON schema validation, 5-min autosave
+│   ├── api.js                  # Flask REST API client adapter with local fallback
+│   ├── storage.js              # LocalStorage slots, JSON export/import validation, 5-min autosave
+│   ├── default-topology.js     # Built-in fallback copy of the sample Office Network
 │   ├── tutorial.js             # 6-step guided walkthrough with spotlight cutouts
 │   ├── tooltips.js             # Accessible 400ms hover and keyboard focus tooltips
 │   ├── icons.js                # Clean inline SVG icon definitions (24x24, 1.75px stroke)
 │   └── utils.js                # Validation (IPv4, names), IDs, geometry, toasts, formatting
 ├── data/
-│   └── sample-topology.json    # Pre-built 9-device topology with primary & redundant routes
-└── assets/
+│   ├── sample-topology.json    # Pre-built 9-device topology with primary & redundant routes
+│   └── store/                  # Runtime JSON persistence files (blocked from direct HTTP access)
+└── tests/
+    └── test_backend.py         # Automated backend, routing, security, and NFR test suite
 ```
 
 ---
 
-## 🔌 Switching `api.js` to a Flask Backend Later
+## 🔌 Backend REST API (`js/api.js` ↔ `backend/api.py`)
 
-NetShield Sim includes a clean **Adapter Pattern** in [`js/api.js`](file:///c:/Users/HP/Desktop/CN%20PROJECT/js/api.js).
-All simulation endpoints mirror real REST endpoints:
+NetShield Sim uses an **Adapter Pattern** in [`js/api.js`](js/api.js) connected to the Flask + NetworkX + JSON backend (`USE_BACKEND: true` by default). When the backend is unreachable (e.g., static server mode), it automatically falls back to in-browser Dijkstra and `localStorage`:
+- `GET /api/health` - Backend health & NetworkX version check
 - `POST /api/topologies` - Save topology
 - `GET /api/topologies/:id` - Load topology
 - `GET /api/topologies` - List saved topologies
-- `POST /api/route` - Dijkstra path computation
-- `POST /api/attacks` - Trigger attack simulation
-- `GET /api/alerts` - Retrieve detected alerts
-- `POST /api/firewall` - Apply firewall rule
-- `POST /api/logs` - Append system logs
-
-### To connect to Flask:
-1. In [`js/api.js`](file:///c:/Users/HP/Desktop/CN%20PROJECT/js/api.js), set:
-   ```javascript
-   export const CONFIG = {
-     USE_BACKEND: true,
-     API_BASE_URL: 'http://localhost:5000/api'
-   };
-   ```
-2. Uncomment the `fetch()` calls inside the exported functions in `api.js`.
-3. In `index.html`, add your Flask server origin (e.g. `http://localhost:5000`) to the `connect-src` directive in the CSP `<meta>` tag.
+- `DELETE /api/topologies/:id` - Delete saved topology
+- `POST /api/sessions` / `PATCH /api/sessions/:id` - Create & update simulation sessions
+- `POST /api/route` / `GET /api/route/benchmark` - NetworkX Dijkstra path computation & benchmark
+- `POST /api/attacks` / `POST /api/attacks/:id/stop` - Trigger & stop attack simulations
+- `GET /api/alerts` / `POST /api/alerts` / `PATCH /api/alerts/:id` - Manage defense alerts
+- `GET /api/firewall` / `POST /api/firewall` / `PATCH /api/firewall/:id` / `DELETE /api/firewall/:id` - Manage firewall rules
+- `GET /api/logs` / `POST /api/logs` / `DELETE /api/logs` - Manage system event logs
+- `GET /api/packets` / `POST /api/packets` - Manage packet logs
 
 ---
 

@@ -806,7 +806,7 @@ function updateCanvasHint(state, customText = null) {
   if (!hintEl) return;
 
   if (customText) {
-    hintEl.innerHTML = customText;
+    hintEl.textContent = customText;
     return;
   }
 

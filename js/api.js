@@ -256,6 +256,8 @@ export async function recordAttackOnBackend({ type, sourceNode, targetNode, inte
         targetNode,
         intensity,
         autoDefense: false,
+        observedRps: 0,
+        observedPorts: 0,
         sessionId: activeSessionId
       })
     });

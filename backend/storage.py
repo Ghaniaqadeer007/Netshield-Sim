@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import os
 import re
 import threading
@@ -54,6 +55,10 @@ def validate_ipv4(ip: Any) -> Tuple[bool, Optional[str]]:
     return True, None
 
 
+def _is_finite_number(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
 def validate_topology(data: Any) -> Tuple[bool, Optional[str]]:
     """Validates topology payload against schema and referential rules."""
     if not isinstance(data, dict):
@@ -88,7 +93,7 @@ def validate_topology(data: Any) -> Tuple[bool, Optional[str]]:
                 return False, f"Node '{node_id}': {err}"
 
         x, y = node.get("x"), node.get("y")
-        if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+        if not _is_finite_number(x) or not _is_finite_number(y):
             return False, f"Node '{node_id}' must have numeric coordinates (x, y)."
 
     link_ids = set()
@@ -110,6 +115,14 @@ def validate_topology(data: Any) -> Tuple[bool, Optional[str]]:
             return False, f"Link '{link_id}' references unknown target node '{dst}'."
         if src == dst:
             return False, f"Link '{link_id}' cannot connect a node to itself."
+
+        cost = link.get("cost")
+        if cost is not None and not _is_finite_number(cost):
+            return False, f"Link '{link_id}' must have a numeric 'cost'."
+
+        bandwidth = link.get("bandwidth")
+        if bandwidth is not None and not _is_finite_number(bandwidth):
+            return False, f"Link '{link_id}' must have a numeric 'bandwidth'."
 
     return True, None
 

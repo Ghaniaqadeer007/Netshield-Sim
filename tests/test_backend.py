@@ -188,6 +188,53 @@ class NetShieldBackendTests(unittest.TestCase):
 
         self.assertLess(max(durations), 1.0)
 
+    def test_bad_input_returns_400_and_security_headers(self) -> None:
+        # Non-object JSON body -> 400 (not 500)
+        res_list_body = self.client.post("/api/sessions", json=[1, 2, 3])
+        self.assertEqual(res_list_body.status_code, 400)
+
+        # Non-numeric link cost -> 400 (not 500)
+        bad_cost_topo = copy.deepcopy(self.sample_topology)
+        bad_cost_topo["links"][0]["cost"] = "not-a-number"
+        res_bad_cost = self.client.post("/api/route", json={
+            "topology": bad_cost_topo,
+            "source": "node-pc-1",
+            "destination": "node-srv-1",
+        })
+        self.assertEqual(res_bad_cost.status_code, 400)
+
+        # Non-string sourceNode / observedRps -> 400 (not 500)
+        res_bad_atk = self.client.post("/api/attacks", json={
+            "type": "flood",
+            "sourceNode": "bad",
+            "targetNode": {"id": "node-srv-1"},
+        })
+        self.assertEqual(res_bad_atk.status_code, 400)
+
+        res_bad_rps = self.client.post("/api/attacks", json={
+            "type": "flood",
+            "sourceNode": {"id": "node-pc-1"},
+            "targetNode": {"id": "node-srv-1"},
+            "observedRps": "high",
+        })
+        self.assertEqual(res_bad_rps.status_code, 400)
+
+        # Non-integer priority -> 400 (not 500)
+        res_bad_fw = self.client.post("/api/firewall", json={
+            "targetNodeId": "node-pc-1",
+            "priority": "urgent",
+        })
+        self.assertEqual(res_bad_fw.status_code, 400)
+
+        # /data/store/ is blocked, /data/sample-topology.json is allowed, and no wildcard CORS
+        res_store = self.client.get("/data/store/topologies.json")
+        self.assertEqual(res_store.status_code, 403)
+        self.assertIsNone(res_store.headers.get("Access-Control-Allow-Origin"))
+
+        res_sample = self.client.get("/data/sample-topology.json")
+        self.assertEqual(res_sample.status_code, 200)
+        self.assertIsNone(res_sample.headers.get("Access-Control-Allow-Origin"))
+
 
 if __name__ == "__main__":
     unittest.main()

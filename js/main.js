@@ -140,6 +140,11 @@ export async function loadSampleTopology({ recordHistory = true } = {}) {
  */
 function handleStateChange(state, event) {
   renderCanvas();
+  syncActiveTab(state.ui.activeTab);
+  const nameInput = document.getElementById('topology-name-input');
+  if (nameInput && (event?.type === 'TOPOLOGY_CHANGED' || document.activeElement !== nameInput) && nameInput.value !== state.name) {
+    nameInput.value = state.name;
+  }
   updateStatusBar(state);
   updateAlertBanner(state);
   updateInspectorPanel(state);
@@ -151,6 +156,20 @@ function handleStateChange(state, event) {
   // Keep the route card in step with automatic re-routing after a fault
   if (event?.type === 'ROUTE_RECOMPUTED') renderRouteResultCard(event.payload);
   if (event?.type === 'ROUTE_LOST') renderRouteResultCard(null);
+}
+
+/**
+ * Keeps the right-panel tab buttons and content panes in sync with state.ui.activeTab.
+ * @param {string} activeTab
+ */
+function syncActiveTab(activeTab) {
+  const tabs = ['inspector', 'routing', 'security', 'logs'];
+  const tab = tabs.includes(activeTab) ? activeTab : 'inspector';
+  tabs.forEach(t => {
+    const isActive = t === tab;
+    document.getElementById(`tab-btn-${t}`)?.classList.toggle('active', isActive);
+    document.getElementById(`tab-content-${t}`)?.classList.toggle('active', isActive);
+  });
 }
 
 /**
@@ -277,12 +296,6 @@ function bindPanelTabs() {
     const btn = document.getElementById(`tab-btn-${tab}`);
     if (btn) {
       btn.addEventListener('click', () => {
-        tabs.forEach(t => {
-          document.getElementById(`tab-btn-${t}`)?.classList.remove('active');
-          document.getElementById(`tab-content-${t}`)?.classList.remove('active');
-        });
-        btn.classList.add('active');
-        document.getElementById(`tab-content-${tab}`)?.classList.add('active');
         updateUI({ activeTab: tab });
       });
     }
@@ -320,148 +333,149 @@ function updateInspectorPanel(state) {
   if (!container) return;
 
   const sel = state.ui.selected;
-
-  if (sel && sel.type === 'node') {
+  if (sel?.type === 'node') {
     const node = getNode(sel.id);
-    if (!node) {
-      renderNetworkSummary(container, state);
-      return;
-    }
-
-    const connectedLinks = getLinksForNode(node.id);
-    const isOnline = node.status !== 'disabled';
-
-    const html = `
-      <div class="card">
-        <div class="card-header">
-          <span class="card-title">${getIcon(node.type === 'server' ? 'server' : (node.type === 'router' ? 'router' : 'monitor'))} Device Properties</span>
-          <span class="chip ${isOnline ? 'chip-success' : 'chip-warning'}">${isOnline ? 'Online' : 'Switched Off'}</span>
-        </div>
-
-        <div class="form-group">
-          <label class="form-label" for="insp-node-name">Device Name</label>
-          <input type="text" id="insp-node-name" class="form-control" value="${escapeHTML(node.label)}" maxlength="20">
-        </div>
-
-        <div class="form-group">
-          <label class="form-label" for="insp-node-ip">IP Address</label>
-          <input type="text" id="insp-node-ip" class="form-control form-control-mono" value="${escapeHTML(node.ip)}">
-        </div>
-
-        <div class="form-group">
-          <span class="form-label">Type: <strong style="color: var(--text-primary); text-transform: uppercase;">${node.type}</strong></span>
-          <span class="form-help">Connected Cables: ${connectedLinks.length}</span>
-        </div>
-
-        ${node.blocked ? `
-          <div style="margin: 8px 0; padding: 8px; background: rgba(239, 68, 68, 0.15); border: 1px solid var(--danger); border-radius: 6px; font-size: 12px; color: var(--danger); display: flex; align-items: center; gap: 6px;">
-            ${getIcon('shield-x')} <strong>Blocked:</strong> Firewall rule active on this device.
-          </div>
-        ` : ''}
-
-        <div style="display: flex; gap: 8px; margin-top: 16px;">
-          <button class="btn btn-secondary btn-full" id="insp-btn-power">
-            ${getIcon('power')} ${isOnline ? 'Switch Off' : 'Power On'}
-          </button>
-          <button class="btn btn-danger btn-full" id="insp-btn-delete">
-            ${getIcon('trash')} Delete
-          </button>
-        </div>
-      </div>
-    `;
-
-    if (!drawInspector(container, html, `node:${node.id}`)) return;
-
-    document.getElementById('insp-node-name')?.addEventListener('change', (e) => {
-      updateNodeProperties(node.id, { label: e.target.value });
-      e.target.value = getNode(node.id)?.label ?? ''; // Shows the old name again if rejected
-    });
-
-    document.getElementById('insp-node-ip')?.addEventListener('change', (e) => {
-      updateNodeProperties(node.id, { ip: e.target.value });
-      e.target.value = getNode(node.id)?.ip ?? '';
-    });
-
-    document.getElementById('insp-btn-power')?.addEventListener('click', () => {
-      toggleNodePower(node.id);
-    });
-
-    document.getElementById('insp-btn-delete')?.addEventListener('click', () => {
-      deleteNode(node.id);
-    });
-
-  } else if (sel && sel.type === 'link') {
+    if (node) return renderNodeInspector(container, node);
+  } else if (sel?.type === 'link') {
     const link = getLink(sel.id);
-    if (!link) {
-      renderNetworkSummary(container, state);
-      return;
-    }
+    if (link) return renderLinkInspector(container, link);
+  }
 
-    const srcNode = getNode(link.source);
-    const dstNode = getNode(link.target);
-    const isUp = link.status !== 'down';
+  renderNetworkSummary(container, state);
+}
 
-    const html = `
-      <div class="card">
-        <div class="card-header">
-          <span class="card-title">${getIcon('link')} Cable Properties</span>
-          <span class="chip ${isUp ? 'chip-success' : 'chip-danger'}">${isUp ? 'Connected' : 'Cable Cut'}</span>
+/**
+ * Renders the Device Properties view in the Inspector tab.
+ */
+function renderNodeInspector(container, node) {
+  const connectedLinks = getLinksForNode(node.id);
+  const isOnline = node.status !== 'disabled';
+
+  const html = `
+    <div class="card">
+      <div class="card-header">
+        <span class="card-title">${getIcon(node.type === 'server' ? 'server' : (node.type === 'router' ? 'router' : 'monitor'))} Device Properties</span>
+        <span class="chip ${isOnline ? 'chip-success' : 'chip-warning'}">${isOnline ? 'Online' : 'Switched Off'}</span>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="insp-node-name">Device Name</label>
+        <input type="text" id="insp-node-name" class="form-control" value="${escapeHTML(node.label)}" maxlength="20">
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="insp-node-ip">IP Address</label>
+        <input type="text" id="insp-node-ip" class="form-control form-control-mono" value="${escapeHTML(node.ip)}">
+      </div>
+
+      <div class="form-group">
+        <span class="form-label">Type: <strong style="color: var(--text-primary); text-transform: uppercase;">${escapeHTML(node.type)}</strong></span>
+        <span class="form-help">Connected Cables: ${connectedLinks.length}</span>
+      </div>
+
+      ${node.blocked ? `
+        <div style="margin: 8px 0; padding: 8px; background: rgba(239, 68, 68, 0.15); border: 1px solid var(--danger); border-radius: 6px; font-size: 12px; color: var(--danger); display: flex; align-items: center; gap: 6px;">
+          ${getIcon('shield-x')} <strong>Blocked:</strong> Firewall rule active on this device.
         </div>
+      ` : ''}
 
-        <div class="form-group">
-          <span class="form-label">Endpoints</span>
-          <div style="font-family: var(--font-mono); font-size: 13px; color: var(--text-primary); padding: 6px 0;">
-            ${srcNode?.label || link.source} ↔ ${dstNode?.label || link.target}
-          </div>
-        </div>
+      <div style="display: flex; gap: 8px; margin-top: 16px;">
+        <button class="btn btn-secondary btn-full" id="insp-btn-power">
+          ${getIcon('power')} ${isOnline ? 'Switch Off' : 'Power On'}
+        </button>
+        <button class="btn btn-danger btn-full" id="insp-btn-delete">
+          ${getIcon('trash')} Delete
+        </button>
+      </div>
+    </div>
+  `;
 
-        <div class="form-group">
-          <label class="form-label" for="insp-link-cost">Dijkstra Cost (1 - 50)</label>
-          <input type="number" id="insp-link-cost" class="form-control" min="1" max="50" value="${link.cost}">
-          <span class="form-help">Lower cost cables are preferred by Dijkstra's algorithm.</span>
-        </div>
+  if (!drawInspector(container, html, `node:${node.id}`)) return;
 
-        <div class="form-group">
-          <label class="form-label" for="insp-link-bw">Bandwidth</label>
-          <select id="insp-link-bw" class="form-control">
-            <option value="100" ${link.bandwidth === 100 ? 'selected' : ''}>100 Mbps (Fast Ethernet)</option>
-            <option value="1000" ${link.bandwidth === 1000 ? 'selected' : ''}>1000 Mbps (Gigabit)</option>
-          </select>
-        </div>
+  document.getElementById('insp-node-name')?.addEventListener('change', (e) => {
+    updateNodeProperties(node.id, { label: e.target.value });
+    e.target.value = getNode(node.id)?.label ?? ''; // Shows the old name again if rejected
+  });
 
-        <div style="display: flex; gap: 8px; margin-top: 16px;">
-          <button class="btn btn-secondary btn-full" id="insp-btn-cut">
-            ${getIcon('cable-cut')} ${isUp ? 'Cut Cable' : 'Restore Cable'}
-          </button>
-          <button class="btn btn-danger btn-full" id="insp-btn-delete-link">
-            ${getIcon('trash')} Delete
-          </button>
+  document.getElementById('insp-node-ip')?.addEventListener('change', (e) => {
+    updateNodeProperties(node.id, { ip: e.target.value });
+    e.target.value = getNode(node.id)?.ip ?? '';
+  });
+
+  document.getElementById('insp-btn-power')?.addEventListener('click', () => {
+    toggleNodePower(node.id);
+  });
+
+  document.getElementById('insp-btn-delete')?.addEventListener('click', () => {
+    deleteNode(node.id);
+  });
+}
+
+/**
+ * Renders the Cable Properties view in the Inspector tab.
+ */
+function renderLinkInspector(container, link) {
+  const srcNode = getNode(link.source);
+  const dstNode = getNode(link.target);
+  const isUp = link.status !== 'down';
+
+  const html = `
+    <div class="card">
+      <div class="card-header">
+        <span class="card-title">${getIcon('link')} Cable Properties</span>
+        <span class="chip ${isUp ? 'chip-success' : 'chip-danger'}">${isUp ? 'Connected' : 'Cable Cut'}</span>
+      </div>
+
+      <div class="form-group">
+        <span class="form-label">Endpoints</span>
+        <div style="font-family: var(--font-mono); font-size: 13px; color: var(--text-primary); padding: 6px 0;">
+          ${escapeHTML(srcNode?.label || link.source)} ↔ ${escapeHTML(dstNode?.label || link.target)}
         </div>
       </div>
-    `;
 
-    if (!drawInspector(container, html, `link:${link.id}`)) return;
+      <div class="form-group">
+        <label class="form-label" for="insp-link-cost">Dijkstra Cost (1 - 50)</label>
+        <input type="number" id="insp-link-cost" class="form-control" min="1" max="50" value="${escapeHTML(String(link.cost ?? 1))}">
+        <span class="form-help">Lower cost cables are preferred by Dijkstra's algorithm.</span>
+      </div>
 
-    document.getElementById('insp-link-cost')?.addEventListener('change', (e) => {
-      updateLinkProperties(link.id, { cost: e.target.value });
-      e.target.value = getLink(link.id)?.cost ?? '';
-    });
+      <div class="form-group">
+        <label class="form-label" for="insp-link-bw">Bandwidth</label>
+        <select id="insp-link-bw" class="form-control">
+          <option value="100" ${link.bandwidth === 100 ? 'selected' : ''}>100 Mbps (Fast Ethernet)</option>
+          <option value="1000" ${link.bandwidth === 1000 ? 'selected' : ''}>1000 Mbps (Gigabit)</option>
+        </select>
+      </div>
 
-    document.getElementById('insp-link-bw')?.addEventListener('change', (e) => {
-      updateLinkProperties(link.id, { bandwidth: e.target.value });
-    });
+      <div style="display: flex; gap: 8px; margin-top: 16px;">
+        <button class="btn btn-secondary btn-full" id="insp-btn-cut">
+          ${getIcon('cable-cut')} ${isUp ? 'Cut Cable' : 'Restore Cable'}
+        </button>
+        <button class="btn btn-danger btn-full" id="insp-btn-delete-link">
+          ${getIcon('trash')} Delete
+        </button>
+      </div>
+    </div>
+  `;
 
-    document.getElementById('insp-btn-cut')?.addEventListener('click', () => {
-      toggleCableStatus(link.id);
-    });
+  if (!drawInspector(container, html, `link:${link.id}`)) return;
 
-    document.getElementById('insp-btn-delete-link')?.addEventListener('click', () => {
-      deleteLink(link.id);
-    });
+  document.getElementById('insp-link-cost')?.addEventListener('change', (e) => {
+    updateLinkProperties(link.id, { cost: e.target.value });
+    e.target.value = getLink(link.id)?.cost ?? '';
+  });
 
-  } else {
-    renderNetworkSummary(container, state);
-  }
+  document.getElementById('insp-link-bw')?.addEventListener('change', (e) => {
+    updateLinkProperties(link.id, { bandwidth: e.target.value });
+  });
+
+  document.getElementById('insp-btn-cut')?.addEventListener('click', () => {
+    toggleCableStatus(link.id);
+  });
+
+  document.getElementById('insp-btn-delete-link')?.addEventListener('click', () => {
+    deleteLink(link.id);
+  });
 }
 
 /**
@@ -646,7 +660,7 @@ function renderRouteResultCard(route) {
   card.style.display = 'block';
 
   const hopsHtml = route.path
-    .map(id => `<span class="route-hop">${getNode(id)?.label || id}</span>`)
+    .map(id => `<span class="route-hop">${escapeHTML(getNode(id)?.label || id)}</span>`)
     .join('<span class="route-arrow"> → </span>');
 
   document.getElementById('route-hops-container').innerHTML = hopsHtml;
@@ -664,9 +678,9 @@ function renderRouteResultCard(route) {
   if (stepTableBody && route.stepDetails) {
     stepTableBody.innerHTML = route.stepDetails.map(step => `
       <tr>
-        <td><strong>${getNode(step.node)?.label || step.node}</strong></td>
-        <td>${step.distance === 0 ? '0 (Source)' : step.distance}</td>
-        <td>${step.predecessor ? (getNode(step.predecessor)?.label || step.predecessor) : 'None'}</td>
+        <td><strong>${escapeHTML(getNode(step.node)?.label || step.node)}</strong></td>
+        <td>${step.distance === 0 ? '0 (Source)' : escapeHTML(String(step.distance))}</td>
+        <td>${step.predecessor ? escapeHTML(getNode(step.predecessor)?.label || step.predecessor) : 'None'}</td>
       </tr>
     `).join('');
   }
@@ -729,47 +743,46 @@ function bindSecurityEvents() {
   });
 }
 
+function populateSecurityDropdowns(state) {
+  const attackerSelect = document.getElementById('sec-attacker-select');
+  const targetSelect = document.getElementById('sec-target-select');
+  if (!attackerSelect || !targetSelect) return;
+
+  const deviceKey = JSON.stringify(state.nodes.map(n => [n.id, n.label, n.ip, n.type]));
+  if (attackerSelect.dataset.deviceKey === deviceKey) return;
+  attackerSelect.dataset.deviceKey = deviceKey;
+
+  const previousAttacker = attackerSelect.value;
+  const previousTarget = targetSelect.value;
+  attackerSelect.innerHTML = '';
+  targetSelect.innerHTML = '';
+
+  for (const n of state.nodes) {
+    const opt = document.createElement('option');
+    opt.value = n.id;
+    opt.textContent = `${n.label} (${n.ip})`;
+    attackerSelect.appendChild(opt);
+
+    if (n.type === 'server') {
+      targetSelect.appendChild(opt.cloneNode(true));
+    }
+  }
+
+  const pc3 = state.nodes.find(n => n.label === 'PC-3');
+  if (pc3) attackerSelect.value = pc3.id;
+
+  const srv1 = state.nodes.find(n => n.label === 'Server-1');
+  if (srv1) targetSelect.value = srv1.id;
+
+  if (state.nodes.some(n => n.id === previousAttacker)) attackerSelect.value = previousAttacker;
+  if (state.nodes.some(n => n.id === previousTarget && n.type === 'server')) targetSelect.value = previousTarget;
+}
+
 /**
  * Updates Security Tab dynamic controls (attacker/target dropdowns, meter, alerts, firewall rules).
  */
 function updateSecurityPanel(state) {
-  const attackerSelect = document.getElementById('sec-attacker-select');
-  const targetSelect = document.getElementById('sec-target-select');
-
-  // Rebuild the lists only when the devices themselves have changed
-  const deviceKey = JSON.stringify(state.nodes.map(n => [n.id, n.label, n.ip, n.type]));
-  if (attackerSelect && targetSelect && attackerSelect.dataset.deviceKey !== deviceKey) {
-    attackerSelect.dataset.deviceKey = deviceKey;
-    const previousAttacker = attackerSelect.value;
-    const previousTarget = targetSelect.value;
-    attackerSelect.innerHTML = '';
-    targetSelect.innerHTML = '';
-
-    for (const n of state.nodes) {
-      const opt = document.createElement('option');
-      opt.value = n.id;
-      opt.textContent = `${n.label} (${n.ip})`;
-      attackerSelect.appendChild(opt);
-
-      if (n.type === 'server') {
-        const optDst = document.createElement('option');
-        optDst.value = n.id;
-        optDst.textContent = `${n.label} (${n.ip})`;
-        targetSelect.appendChild(optDst);
-      }
-    }
-
-    // Default: PC-3 attacker and Server-1 target if present
-    const pc3 = state.nodes.find(n => n.label === 'PC-3');
-    if (pc3) attackerSelect.value = pc3.id;
-
-    const srv1 = state.nodes.find(n => n.label === 'Server-1');
-    if (srv1) targetSelect.value = srv1.id;
-
-    // Keep the user's earlier choice if that device still exists
-    if (state.nodes.some(n => n.id === previousAttacker)) attackerSelect.value = previousAttacker;
-    if (state.nodes.some(n => n.id === previousTarget && n.type === 'server')) targetSelect.value = previousTarget;
-  }
+  populateSecurityDropdowns(state);
 
   // Attack status buttons
   const isAttacking = Boolean(state.sim.attack);
@@ -832,7 +845,7 @@ function renderAlertsList(state) {
   }
 
   container.innerHTML = state.alerts.map(a => `
-    <div class="alert-card ${a.severity}">
+    <div class="alert-card ${escapeHTML(a.severity)}">
       <div class="alert-header">
         <div class="alert-title-wrap">
           ${getIcon(a.severity === 'critical' ? 'alert-triangle' : 'info')}
@@ -843,16 +856,20 @@ function renderAlertsList(state) {
       <div class="alert-body">${escapeHTML(a.message)}</div>
       <div class="alert-footer">
         <span class="chip ${a.mitigated ? 'chip-success' : 'chip-danger'}">
-          ${a.mitigated ? (a.mitigationText || 'Protected: Attacker Blocked') : 'Not yet blocked'}
+          ${a.mitigated ? escapeHTML(a.mitigationText || 'Protected: Attacker Blocked') : 'Not yet blocked'}
         </span>
         ${!a.mitigated ? `
-          <button class="btn btn-secondary btn-sm" onclick="window.mitigateAlert('${a.id}')">
+          <button class="btn btn-secondary btn-sm" data-alert-id="${escapeHTML(a.id)}">
             ${getIcon('shield')} Block Attacker
           </button>
         ` : ''}
       </div>
     </div>
   `).join('');
+
+  container.querySelectorAll('[data-alert-id]').forEach(btn => {
+    btn.addEventListener('click', () => window.mitigateAlert(btn.dataset.alertId));
+  });
 }
 
 window.mitigateAlert = function (alertId) {
@@ -886,20 +903,27 @@ function renderFirewallRules(state) {
   container.innerHTML = state.firewallRules.map(rule => `
     <div class="rule-item">
       <div class="rule-info">
-        <span class="rule-title">${escapeHTML(rule.targetLabel)} (${rule.targetIp})</span>
-        <span class="rule-meta">${rule.action} · ${rule.reason}</span>
+        <span class="rule-title">${escapeHTML(rule.targetLabel)} (${escapeHTML(rule.targetIp)})</span>
+        <span class="rule-meta">${escapeHTML(rule.action)} · ${escapeHTML(rule.reason)}</span>
       </div>
       <div class="rule-actions">
         <label class="switch">
-          <input type="checkbox" ${rule.enabled ? 'checked' : ''} onchange="window.toggleRule('${rule.id}')">
+          <input type="checkbox" ${rule.enabled ? 'checked' : ''} data-toggle-rule="${escapeHTML(rule.id)}">
           <span class="switch-slider"></span>
         </label>
-        <button class="btn btn-icon-sm" onclick="window.removeRule('${rule.id}')" title="Delete Rule">
+        <button class="btn btn-icon-sm" data-remove-rule="${escapeHTML(rule.id)}" title="Delete Rule">
           ${getIcon('trash')}
         </button>
       </div>
     </div>
   `).join('');
+
+  container.querySelectorAll('[data-toggle-rule]').forEach(input => {
+    input.addEventListener('change', () => window.toggleRule(input.dataset.toggleRule));
+  });
+  container.querySelectorAll('[data-remove-rule]').forEach(btn => {
+    btn.addEventListener('click', () => window.removeRule(btn.dataset.removeRule));
+  });
 }
 
 window.toggleRule = function (ruleId) {

@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from flask import Flask, send_from_directory
+from flask import Flask, abort, send_from_directory
 
 from backend.api import api_bp
 from backend.storage import JSONStore
@@ -31,9 +31,6 @@ def create_app(store_dir: str | Path | None = None) -> Flask:
 
     @app.after_request
     def add_headers(response):
-        response.headers.setdefault("Access-Control-Allow-Origin", "*")
-        response.headers.setdefault("Access-Control-Allow-Headers", "Content-Type")
-        response.headers.setdefault("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         return response
@@ -52,6 +49,9 @@ def create_app(store_dir: str | Path | None = None) -> Flask:
 
     @app.route("/data/<path:filename>")
     def serve_data(filename: str):
+        parts = Path(filename.replace("\\", "/")).parts
+        if "store" in parts:
+            abort(403)
         return send_from_directory(BASE_DIR / "data", filename)
 
     return app

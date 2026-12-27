@@ -189,6 +189,11 @@ export function showToast(message, type = 'info', duration = 4000) {
   const container = document.getElementById('toast-container');
   if (!container) return;
 
+  // Replace an identical message instead of stacking copies of it
+  for (const existing of [...container.children]) {
+    if (existing.querySelector('.toast-message')?.textContent === message) existing.remove();
+  }
+
   const toast = document.createElement('div');
   toast.className = `toast toast-${type}`;
   toast.setAttribute('role', type === 'danger' ? 'alert' : 'status');

@@ -95,9 +95,9 @@ export function startAttack({ type = 'flood', sourceId, targetId, intensity = 'm
   });
 
   if (type === 'flood') {
-    startFloodSimulation(attackerNode, targetNode, route, intensity);
+    startFloodSimulation(attackerNode, targetNode, intensity);
   } else {
-    startPortScanSimulation(attackerNode, targetNode, route, intensity);
+    startPortScanSimulation(attackerNode, targetNode, intensity);
   }
 
   return true;
@@ -106,7 +106,7 @@ export function startAttack({ type = 'flood', sourceId, targetId, intensity = 'm
 /**
  * Executes a simulated DoS Flood.
  */
-function startFloodSimulation(attacker, target, route, intensity) {
+function startFloodSimulation(attacker, target, intensity) {
   const rpsMap = { low: 60, medium: 140, high: 280 };
   const targetRps = rpsMap[intensity] || 140;
   const packetIntervalMs = intensity === 'high' ? 30 : (intensity === 'medium' ? 60 : 100);
@@ -121,12 +121,22 @@ function startFloodSimulation(attacker, target, route, intensity) {
   // Stream packets
   attackTimer = setInterval(() => {
     const currentState = getState();
-    if (!currentState.sim.attack || attacker.blocked) {
+    const attackerNow = getNode(attacker.id);
+    if (!currentState.sim.attack || !attackerNow || attackerNow.blocked) {
       stopAttack();
       return;
     }
 
-    sendPacket(route.path, route.totalCost, { type: 'flood', silent: true });
+    // Use the current best route, and stop once if the target can't be reached any more
+    const liveRoute = findShortestPath(currentState.nodes, currentState.links, attacker.id, target.id);
+    if (!liveRoute) {
+      stopAttack();
+      addLog('security', `[SIMULATION] Attack stopped: ${attacker.label} can no longer reach ${target.label}.`);
+      showToast(`Attack stopped: no working route to ${target.label}.`, 'warning');
+      return;
+    }
+
+    sendPacket(liveRoute.path, liveRoute.totalCost, { type: 'flood', silent: true });
   }, packetIntervalMs);
 
   // Meter update loop
@@ -145,6 +155,7 @@ function startFloodSimulation(attacker, target, route, intensity) {
       alertId = addAlert({
         type: 'flood',
         severity: 'critical',
+        attackerId: attacker.id,
         nodeId: target.id,
         message: alertMsg
       });
@@ -173,7 +184,7 @@ function startFloodSimulation(attacker, target, route, intensity) {
 /**
  * Executes a simulated Port Scan.
  */
-function startPortScanSimulation(attacker, target, route, intensity) {
+function startPortScanSimulation(attacker, target, intensity) {
   addLog('security', `[SIMULATION] Port scan initiated from ${attacker.label} towards ${target.label}.`);
   showToast(`Simulated port scan started on ${target.label}.`, 'warning');
 
@@ -185,8 +196,18 @@ function startPortScanSimulation(attacker, target, route, intensity) {
 
   attackTimer = setInterval(() => {
     const currentState = getState();
-    if (!currentState.sim.attack || attacker.blocked) {
+    const attackerNow = getNode(attacker.id);
+    if (!currentState.sim.attack || !attackerNow || attackerNow.blocked) {
       stopAttack();
+      return;
+    }
+
+    // Use the current best route, and stop once if the target can't be reached any more
+    const liveRoute = findShortestPath(currentState.nodes, currentState.links, attacker.id, target.id);
+    if (!liveRoute) {
+      stopAttack();
+      addLog('security', `[SIMULATION] Attack stopped: ${attacker.label} can no longer reach ${target.label}.`);
+      showToast(`Attack stopped: no working route to ${target.label}.`, 'warning');
       return;
     }
 
@@ -199,7 +220,7 @@ function startPortScanSimulation(attacker, target, route, intensity) {
       trafficRps: Math.floor(Math.random() * 8) + 2
     });
 
-    sendPacket(route.path, route.totalCost, { type: 'scan', port, silent: true });
+    sendPacket(liveRoute.path, liveRoute.totalCost, { type: 'scan', port, silent: true });
 
     // Detection Check: > 15 ports scanned
     if (scannedCount >= SCAN_THRESHOLD_PORTS && !alertTriggered) {
@@ -208,6 +229,7 @@ function startPortScanSimulation(attacker, target, route, intensity) {
       alertId = addAlert({
         type: 'scan',
         severity: 'warning',
+        attackerId: attacker.id,
         nodeId: target.id,
         message: alertMsg
       });
@@ -307,44 +329,39 @@ export function applyFirewallBlock(targetNodeId, alertId = null, reason = 'Firew
       createdAt: new Date().toISOString()
     };
     state.firewallRules.unshift(rule);
-  }
 
-  // Persist rule to Flask JSON store
-  applyFirewallRule({
-    id: rule.id,
-    targetNodeId,
-    targetLabel: node.label,
-    targetIp: node.ip,
-    action: actionType,
-    enabled: true,
-    priority: rule.priority || 10,
-    reason,
-    alertId
-  });
+    // Persist rule to Flask JSON store
+    applyFirewallRule({
+      id: rule.id,
+      targetNodeId,
+      targetLabel: node.label,
+      targetIp: node.ip,
+      action: actionType,
+      enabled: true,
+      priority: rule.priority || 10,
+      reason,
+      alertId
+    });
+  } else {
+    // Switch the existing rule back on, with the newly requested action
+    Object.assign(rule, { enabled: true, action: displayAction, actionType, reason });
+    updateFirewallRuleOnBackend(rule.id, { enabled: true, action: actionType });
+  }
 
   const mitigationMsg = actionType === 'rate-limit'
     ? `Protected: ${node.label} was rate-limited.`
     : `Protected: ${node.label} was blocked.`;
 
-  // Update alert status if linked
-  if (alertId) {
-    updateAlert(alertId, {
-      mitigated: true,
-      mitigationText: mitigationMsg
-    });
-    updateAlertOnBackend(alertId, { mitigated: true, mitigationText: mitigationMsg });
-  } else {
-    // Mitigate any open alerts from this node
-    state.alerts.forEach(a => {
-      if (!a.mitigated && a.message.includes(node.label)) {
-        updateAlert(a.id, {
-          mitigated: true,
-          mitigationText: mitigationMsg
-        });
-        updateAlertOnBackend(a.id, { mitigated: true, mitigationText: mitigationMsg });
-      }
-    });
-  }
+  // Close the linked alert and any other open alert caused by this attacker
+  state.alerts.forEach(a => {
+    if (!a.mitigated && (a.id === alertId || a.attackerId === targetNodeId)) {
+      updateAlert(a.id, {
+        mitigated: true,
+        mitigationText: mitigationMsg
+      });
+      updateAlertOnBackend(a.id, { mitigated: true, mitigationText: mitigationMsg });
+    }
+  });
 
   addLog('security', `[FIREWALL] Rule applied (${displayAction}): ${node.label} (${node.ip}) has been mitigated.`);
   showToast(`Firewall rule applied (${displayAction}): ${node.label} mitigated.`, 'success');

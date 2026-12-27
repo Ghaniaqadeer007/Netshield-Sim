@@ -78,8 +78,14 @@
       window.addEventListener('resize', resize);
       resize();
 
+      // cover.js can also close the cover, so check the page itself, not only our own flag
+      function isCoverOpen() {
+        const cover = document.getElementById('cover-page');
+        return active && Boolean(cover) && !cover.classList.contains('hidden');
+      }
+
       function drawConstellation(now) {
-        if (!active) return;
+        if (!isCoverOpen()) { animId = null; return; }
         const w = window.innerWidth;
         const h = window.innerHeight;
         const te = (now - startTime) / 1000;
@@ -167,7 +173,7 @@
       };
 
       window.addEventListener('keydown', function(e) {
-        if (!active) return;
+        if (!isCoverOpen()) return;
         if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
           e.preventDefault();
           window.dismissCoverPage();
@@ -359,7 +365,7 @@
           <svg class="empty-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
           <h3>Your canvas is empty</h3>
           <p>Drag a Computer, Router or Server from the left toolbar, or load our pre-built example network.</p>
-          <button class="btn btn-primary" onclick="window.loadExampleNetworkDirect()">
+          <button class="btn btn-primary" onclick="window.loadSampleTopology()">
             Load Example Network
           </button>
         </div>

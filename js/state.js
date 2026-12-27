@@ -117,6 +117,8 @@ export function undo() {
   state.links = prev.links;
   state.name = prev.name;
   state.ui.selected = null;
+  syncBlockedFlags();
+  recomputeHealth();
   notify('TOPOLOGY_CHANGED');
   notify('HISTORY_CHANGED');
   addLog('network', 'Reverted last topology change (Undo).');
@@ -140,6 +142,8 @@ export function redo() {
   state.links = next.links;
   state.name = next.name;
   state.ui.selected = null;
+  syncBlockedFlags();
+  recomputeHealth();
   notify('TOPOLOGY_CHANGED');
   notify('HISTORY_CHANGED');
   addLog('network', 'Re-applied topology change (Redo).');
@@ -175,13 +179,16 @@ export function updateSim(updates) {
 /**
  * Replaces the entire topology with new nodes, links, and optional name.
  * @param {{ nodes: any[], links: any[], name?: string, firewallRules?: any[] }} topology 
+ * @param {{ recordHistory?: boolean }} [options] - Pass recordHistory: false for the first load at startup
  */
-export function setTopology(topology) {
-  pushHistory();
+export function setTopology(topology, { recordHistory = true } = {}) {
+  if (recordHistory) pushHistory();
   state.nodes = topology.nodes || [];
   state.links = topology.links || [];
   if (topology.name) state.name = topology.name;
-  if (topology.firewallRules) state.firewallRules = topology.firewallRules;
+  state.firewallRules = topology.firewallRules || [];
+  state.alerts = []; // Old alerts refer to devices from the previous network
+  syncBlockedFlags();
   state.ui.selected = null;
   state.ui.lastComputedRoute = null;
   state.ui.previousRoute = null;
@@ -286,6 +293,29 @@ export function recomputeHealth() {
     state.sim.health = health;
     notify('HEALTH_CHANGED', health);
   }
+}
+
+/**
+ * Keeps each device's "blocked" badge in line with the enabled firewall rules.
+ */
+export function syncBlockedFlags() {
+  for (const node of state.nodes) {
+    node.blocked = state.firewallRules.some(r => r.enabled && r.targetNodeId === node.id);
+  }
+}
+
+/**
+ * True if an enabled rule drops all traffic sent by this device.
+ * Rate-limited devices can still send ordinary packets.
+ * @param {string} nodeId 
+ */
+export function isBlockedByFirewall(nodeId) {
+  return state.firewallRules.some(r =>
+    r.enabled &&
+    r.targetNodeId === nodeId &&
+    r.actionType !== 'rate-limit' &&
+    r.action !== 'RATE-LIMIT'
+  );
 }
 
 /**

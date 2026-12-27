@@ -45,6 +45,8 @@ export function sendPacket(path, totalCost, options = {}) {
     sourceId: path[0],
     targetId: path[path.length - 1],
     totalCost,
+    travelledCost: 0, // Real cost and hops so far, still correct after a re-route
+    travelledHops: 0,
     port: options.port || null,
     x: 0,
     y: 0,
@@ -104,13 +106,25 @@ function animationTick(currentTimestamp) {
     const fromNode = getNode(fromNodeId);
     const toNode = getNode(toNodeId);
 
+    // The device this packet was leaving has been deleted: drop the packet
+    if (!fromNode) {
+      triggerFailureEffect(pkt.x, pkt.y);
+      if (pkt.type === 'data') {
+        showToast('Packet lost: the device it was leaving was deleted.', 'warning');
+        addLog('packets', 'Packet dropped: the device it was leaving was deleted.');
+      }
+      activePackets.splice(i, 1);
+      continue;
+    }
+
     // Mid-flight fault tolerance check:
     // Verify whether the cable or target node is down/disabled!
     let linkDown = false;
     let nodeDown = !toNode || toNode.status === 'disabled';
+    let link = null;
 
     if (!nodeDown) {
-      const link = state.links.find(
+      link = state.links.find(
         l => (l.source === fromNodeId && l.target === toNodeId) ||
              (l.source === toNodeId && l.target === fromNodeId)
       );
@@ -124,9 +138,11 @@ function animationTick(currentTimestamp) {
       const reroute = findShortestPath(state.nodes, state.links, fromNodeId, pkt.targetId);
 
       if (reroute && reroute.path.length >= 2) {
-        showToast('A cable was cut, finding a new route...', 'warning');
-        addLog('network', `Dynamic re-routing: packet redirected from ${fromNode.label} via alternate path.`);
-        
+        if (pkt.type === 'data') {
+          showToast('A cable was cut, finding a new route...', 'warning');
+          addLog('network', `Dynamic re-routing: packet redirected from ${fromNode.label} via alternate path.`);
+        }
+
         // Update path from current position
         pkt.path = reroute.path;
         pkt.currentHopIndex = 0;
@@ -135,8 +151,10 @@ function animationTick(currentTimestamp) {
       } else {
         // No alternate path exists: drop packet and flash failure ring
         triggerFailureEffect(fromNode.x, fromNode.y);
-        showToast('No working path to the destination. Try restoring a cable.', 'danger');
-        addLog('packets', `Packet dropped at ${fromNode.label}: destination unreachable.`);
+        if (pkt.type === 'data') {
+          showToast('No working path to the destination. Try restoring a cable.', 'danger');
+          addLog('packets', `Packet dropped at ${fromNode.label}: destination unreachable.`);
+        }
         activePackets.splice(i, 1);
         continue;
       }
@@ -148,6 +166,8 @@ function animationTick(currentTimestamp) {
 
     if (pkt.progress >= 1.0) {
       // Reached next node
+      pkt.travelledCost += Math.max(1, Number(link.cost) || 1);
+      pkt.travelledHops++;
       pkt.currentHopIndex++;
       pkt.progress = 0;
 
@@ -204,9 +224,9 @@ function handlePacketArrival(pkt) {
 
     const srcName = srcNode ? srcNode.label : pkt.sourceId;
     const dstName = targetNode ? targetNode.label : pkt.targetId;
-    const hops = pkt.path.length - 1;
-    showToast(`Packet delivered to ${dstName} in ${hops} hop${hops > 1 ? 's' : ''} (cost: ${pkt.totalCost}).`, 'success');
-    addLog('packets', `Delivered: ${srcName} → ${dstName} (${hops} hops).`);
+    const hops = pkt.travelledHops;
+    showToast(`Packet delivered to ${dstName} in ${hops} hop${hops > 1 ? 's' : ''} (cost: ${pkt.travelledCost}).`, 'success');
+    addLog('packets', `Delivered: ${srcName} → ${dstName} (${hops} hops, cost: ${pkt.travelledCost}).`);
   }
 }
 

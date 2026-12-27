@@ -4,11 +4,11 @@
  * Matches DESIGN.md §5, §6.3, §6.4 and Prompt specifications.
  */
 
-import { getState, getNode, getLink, updateUI, notify, pushHistory } from './state.js';
+import { getState, getNode, getLink, updateUI, notify, pushHistory, undo, redo } from './state.js';
 import { addNode, moveNode, addLink, deleteNode, deleteLink } from './topology.js';
 import { toggleCableStatus, toggleNodePower } from './faults.js';
 import { ICONS, getIcon } from './icons.js';
-import { clamp, showToast } from './utils.js';
+import { clamp, showToast, snapToGrid } from './utils.js';
 
 let svgEl = null;
 let worldGroupEl = null;
@@ -519,9 +519,17 @@ function setupCanvasEvents() {
 
     // 2. Dragging node
     if (isDraggingNode && draggedNodeId) {
-      nodeDidMove = true;
       const world = screenToWorld(e.clientX, e.clientY);
-      moveNode(draggedNodeId, world.x - dragOffset.x, world.y - dragOffset.y);
+      const newX = world.x - dragOffset.x;
+      const newY = world.y - dragOffset.y;
+      const node = getNode(draggedNodeId);
+      if (!node || (snapToGrid(newX) === node.x && snapToGrid(newY) === node.y)) return;
+
+      if (!nodeDidMove) {
+        pushHistory(); // Save the old position before the first movement, so Undo can restore it
+        nodeDidMove = true;
+      }
+      moveNode(draggedNodeId, newX, newY);
       renderCanvas();
       return;
     }
@@ -543,9 +551,6 @@ function setupCanvasEvents() {
     }
 
     if (isDraggingNode) {
-      if (nodeDidMove) {
-        pushHistory(); // Register move in undo stack
-      }
       isDraggingNode = false;
       draggedNodeId = null;
     }
@@ -592,6 +597,19 @@ function setupCanvasEvents() {
  */
 function setupKeyboardNavigation() {
   window.addEventListener('keydown', (e) => {
+    // Ctrl+Z = undo, Ctrl+Y or Ctrl+Shift+Z = redo (Cmd on Mac)
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const key = e.key.toLowerCase();
+      const isTyping = document.activeElement.matches('textarea, input[type="text"], input[type="number"]');
+      const isModalOpen = Boolean(document.querySelector('.modal-backdrop.open'));
+      if ((key === 'z' || key === 'y') && !isTyping && !isModalOpen) {
+        e.preventDefault();
+        if (key === 'y' || e.shiftKey) redo();
+        else undo();
+      }
+      return;
+    }
+
     // Avoid interfering when typing in inputs
     if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) {
       return;
@@ -636,6 +654,7 @@ function setupKeyboardNavigation() {
 
       if (dx !== 0 || dy !== 0) {
         e.preventDefault();
+        if (!e.repeat) pushHistory(); // Holding the key down counts as one move
         moveNode(node.id, node.x + dx, node.y + dy);
         renderCanvas();
       }

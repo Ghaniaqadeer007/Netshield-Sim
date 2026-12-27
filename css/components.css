@@ -1155,3 +1155,12 @@ input[type="range"]::-webkit-slider-thumb:hover {
     transform: scale(1);
   }
 }
+
+/* Icons from icons.js have no size of their own, so set one for the side panel and menus */
+.right-panel svg:not([width]),
+.context-menu svg:not([width]),
+#load-slots-list svg:not([width]) {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}

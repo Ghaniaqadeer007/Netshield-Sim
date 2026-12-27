@@ -295,7 +295,7 @@ export function restoreAutosavedSession() {
 
   const check = validateTopologyJSON(session);
   if (check.valid) {
-    setTopology(session);
+    setTopology(session, { recordHistory: false });
     addLog('network', 'Restored previous session from autosave.');
     showToast('Previous session restored.', 'info');
     return true;

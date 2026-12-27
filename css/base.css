@@ -463,25 +463,41 @@ html, body {
   }
 
   .right-panel {
-    position: absolute;
-    right: 0;
-    top: 0;
-    bottom: 0;
-    transform: translateX(100%);
-    box-shadow: var(--shadow-lg);
-  }
-
-  .right-panel.drawer-open {
-    transform: translateX(0);
-  }
-
-  .drawer-toggle-btn {
-    display: inline-flex !important;
+    width: 320px;
+    min-width: 320px;
   }
 }
 
-.drawer-toggle-btn {
+/* The side panel is always docked; the header menu button hides or shows it */
+.right-panel.panel-collapsed {
   display: none;
+}
+
+.header-right {
+  flex-shrink: 0;
+}
+
+.brand {
+  white-space: nowrap;
+}
+
+/* Keep every header button on screen at smaller widths or higher browser zoom */
+@media (max-width: 1560px) {
+  .header-center,
+  .topology-label {
+    display: none;
+  }
+}
+
+@media (max-width: 1180px) {
+  .app-header .header-right .btn > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 
 /* Focus styles */

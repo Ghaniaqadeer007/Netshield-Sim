@@ -14,6 +14,22 @@ let nodeCounters = {
 };
 
 /**
+ * Returns the first address from makeIp(n), counting up from start, that no device uses.
+ * @param {(n: number) => string} makeIp 
+ * @param {number} start 
+ */
+function firstFreeIp(makeIp, start) {
+  const used = new Set(getState().nodes.map(n => n.ip));
+  let n = start;
+  while (used.has(makeIp(n))) n++;
+  return makeIp(n);
+}
+
+// Splits a running number over the last two octets so it never goes past 254
+const hostIp = (prefix, thirdOctet) => n =>
+  `${prefix}.${thirdOctet + Math.floor((n - 1) / 254)}.${((n - 1) % 254) + 1}`;
+
+/**
  * Generates an auto-incremented label and unique IP for a new node.
  * @param {'pc'|'router'|'server'} type 
  * @returns {{ label: string, ip: string }}
@@ -27,21 +43,21 @@ export function generateNodeIdentity(type) {
     while (existingNodes.some(n => n.label === `PC-${index}`)) index++;
     return {
       label: `PC-${index}`,
-      ip: `192.168.1.${10 + index - 1}`
+      ip: firstFreeIp(hostIp('192.168', 1), 10 + index - 1)
     };
   } else if (type === 'router') {
     let index = 1;
     while (existingNodes.some(n => n.label === `R${index}`)) index++;
     return {
       label: `R${index}`,
-      ip: `192.168.${index}.1`
+      ip: firstFreeIp(n => `192.168.${n}.1`, index)
     };
   } else {
     let index = 1;
     while (existingNodes.some(n => n.label === `Server-${index}`)) index++;
     return {
       label: `Server-${index}`,
-      ip: `10.0.0.${10 + index - 1}`
+      ip: firstFreeIp(hostIp('10.0', 0), 10 + index - 1)
     };
   }
 }
@@ -232,23 +248,39 @@ export function updateNodeProperties(nodeId, updates) {
   const node = getNode(nodeId);
   if (!node) return;
 
-  if (updates.label !== undefined) {
-    const check = validateName(updates.label);
+  const others = getState().nodes.filter(n => n.id !== nodeId);
+  const newLabel = updates.label?.trim();
+  const newIp = updates.ip?.trim();
+
+  // Check everything first, so nothing changes if any value is rejected
+  if (newLabel !== undefined) {
+    const check = validateName(newLabel);
     if (!check.valid) {
       showToast(check.error, 'danger');
       return;
     }
-    node.label = updates.label.trim();
+    if (others.some(n => n.label.toLowerCase() === newLabel.toLowerCase())) {
+      showToast(`Another device is already named "${newLabel}".`, 'danger');
+      return;
+    }
   }
 
   if (updates.ip !== undefined) {
-    const check = validateIPv4(updates.ip);
+    const check = validateIPv4(newIp);
     if (!check.valid) {
       showToast(check.error, 'danger');
       return;
     }
-    node.ip = updates.ip.trim();
+    const sameIp = others.find(n => n.ip === newIp);
+    if (sameIp) {
+      showToast(`${sameIp.label} already uses the IP address ${newIp}.`, 'danger');
+      return;
+    }
   }
+
+  pushHistory();
+  if (newLabel !== undefined) node.label = newLabel;
+  if (newIp !== undefined) node.ip = newIp;
 
   addLog('network', `Updated properties for device ${node.label}.`);
   showToast(`Updated ${node.label}.`, 'success');
@@ -263,6 +295,8 @@ export function updateNodeProperties(nodeId, updates) {
 export function updateLinkProperties(linkId, updates) {
   const link = getLink(linkId);
   if (!link) return;
+
+  pushHistory();
 
   if (updates.cost !== undefined) {
     const cost = Math.max(1, Math.min(50, Number(updates.cost) || 1));

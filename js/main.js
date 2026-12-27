@@ -21,7 +21,8 @@ import {
   canUndo,
   canRedo,
   addLog,
-  updateAlert
+  updateAlert,
+  isBlockedByFirewall
 } from './state.js';
 
 import { initCanvas, renderCanvas, zoomCanvas, fitToScreen } from './canvas.js';
@@ -88,7 +89,7 @@ function bootstrap() {
     restoreAutosavedSession();
     fitToScreen();
   } else {
-    loadSampleTopology();
+    loadSampleTopology({ recordHistory: false }); // Undo must not go back to an empty canvas
   }
 
   // Connect to Flask + NetworkX JSON backend if running
@@ -111,12 +112,12 @@ if (typeof document !== 'undefined') {
 /**
  * Loads the bundled sample topology from data/sample-topology.json.
  */
-export async function loadSampleTopology() {
+export async function loadSampleTopology({ recordHistory = true } = {}) {
   try {
     const res = await fetch('data/sample-topology.json');
     if (res.ok) {
       const data = await res.json();
-      setTopology(data);
+      setTopology(data, { recordHistory });
       fitToScreen();
       addLog('network', 'Loaded example network topology (Office Network).');
       showToast('Example network loaded.', 'success');
@@ -127,7 +128,7 @@ export async function loadSampleTopology() {
   }
   // Fallback for file:// protocol or fetch failure
   if (DEFAULT_TOPOLOGY) {
-    setTopology(JSON.parse(JSON.stringify(DEFAULT_TOPOLOGY)));
+    setTopology(JSON.parse(JSON.stringify(DEFAULT_TOPOLOGY)), { recordHistory });
     fitToScreen();
     addLog('network', 'Loaded example network topology (Office Network).');
     showToast('Example network loaded.', 'success');
@@ -146,6 +147,10 @@ function handleStateChange(state, event) {
   updateSecurityPanel(state);
   updateLogsPanel(state);
   updateUndoRedoButtons();
+
+  // Keep the route card in step with automatic re-routing after a fault
+  if (event?.type === 'ROUTE_RECOMPUTED') renderRouteResultCard(event.payload);
+  if (event?.type === 'ROUTE_LOST') renderRouteResultCard(null);
 }
 
 /**
@@ -162,7 +167,7 @@ function bindHeaderEvents() {
     });
   }
 
-  document.getElementById('load-example-btn')?.addEventListener('click', loadSampleTopology);
+  document.getElementById('load-example-btn')?.addEventListener('click', () => loadSampleTopology());
   document.getElementById('help-btn')?.addEventListener('click', startTutorial);
 
   document.getElementById('export-btn')?.addEventListener('click', exportTopologyFile);
@@ -197,10 +202,13 @@ function bindHeaderEvents() {
     document.getElementById('load-modal')?.classList.add('open');
   });
 
-  // Drawer Toggle for tablet
+  // Hide or show the side panel
   document.getElementById('drawer-toggle-btn')?.addEventListener('click', () => {
     const panel = document.getElementById('right-panel');
-    if (panel) panel.classList.toggle('drawer-open');
+    if (panel) {
+      panel.classList.toggle('panel-collapsed');
+      fitToScreen();
+    }
   });
 }
 
@@ -251,6 +259,18 @@ function updateUndoRedoButtons() {
  * Right panel tabs: Inspector, Routing, Security, Event Log.
  */
 function bindPanelTabs() {
+  // Redraw the Inspector shortly after an edit is saved or a field is left
+  const inspector = document.getElementById('tab-content-inspector');
+  const redrawSoon = () => setTimeout(() => {
+    inspectorSaving = false;
+    updateInspectorPanel(getState());
+  }, 250);
+  inspector?.addEventListener('focusout', redrawSoon);
+  inspector?.addEventListener('change', () => {
+    inspectorSaving = true;
+    redrawSoon();
+  }, true);
+
   const tabs = ['inspector', 'routing', 'security', 'logs'];
 
   tabs.forEach(tab => {
@@ -267,6 +287,29 @@ function bindPanelTabs() {
       });
     }
   });
+}
+
+// What the Inspector currently shows, so it is only redrawn when something changed
+let inspectorHtml = null;
+let inspectorSelection = null;
+let inspectorSaving = false; // True for a moment after an edit, so a button click right after it still lands
+
+/**
+ * Puts new HTML into the Inspector. Returns false if nothing was redrawn, either because
+ * the content is the same or because the user is still typing in one of its fields.
+ */
+function drawInspector(container, html, selectionKey) {
+  const field = document.activeElement;
+  const isEditing = container.contains(field) && field.matches('input, select');
+
+  if ((isEditing || inspectorSaving) && selectionKey === inspectorSelection) return false;
+  if (isEditing) field.blur(); // Another item was selected: save the edit before the field goes away
+  if (html === inspectorHtml) return false;
+
+  container.innerHTML = html;
+  inspectorHtml = html;
+  inspectorSelection = selectionKey;
+  return true;
 }
 
 /**
@@ -288,7 +331,7 @@ function updateInspectorPanel(state) {
     const connectedLinks = getLinksForNode(node.id);
     const isOnline = node.status !== 'disabled';
 
-    container.innerHTML = `
+    const html = `
       <div class="card">
         <div class="card-header">
           <span class="card-title">${getIcon(node.type === 'server' ? 'server' : (node.type === 'router' ? 'router' : 'monitor'))} Device Properties</span>
@@ -327,12 +370,16 @@ function updateInspectorPanel(state) {
       </div>
     `;
 
+    if (!drawInspector(container, html, `node:${node.id}`)) return;
+
     document.getElementById('insp-node-name')?.addEventListener('change', (e) => {
       updateNodeProperties(node.id, { label: e.target.value });
+      e.target.value = getNode(node.id)?.label ?? ''; // Shows the old name again if rejected
     });
 
     document.getElementById('insp-node-ip')?.addEventListener('change', (e) => {
       updateNodeProperties(node.id, { ip: e.target.value });
+      e.target.value = getNode(node.id)?.ip ?? '';
     });
 
     document.getElementById('insp-btn-power')?.addEventListener('click', () => {
@@ -354,7 +401,7 @@ function updateInspectorPanel(state) {
     const dstNode = getNode(link.target);
     const isUp = link.status !== 'down';
 
-    container.innerHTML = `
+    const html = `
       <div class="card">
         <div class="card-header">
           <span class="card-title">${getIcon('link')} Cable Properties</span>
@@ -393,8 +440,11 @@ function updateInspectorPanel(state) {
       </div>
     `;
 
+    if (!drawInspector(container, html, `link:${link.id}`)) return;
+
     document.getElementById('insp-link-cost')?.addEventListener('change', (e) => {
       updateLinkProperties(link.id, { cost: e.target.value });
+      e.target.value = getLink(link.id)?.cost ?? '';
     });
 
     document.getElementById('insp-link-bw')?.addEventListener('change', (e) => {
@@ -424,7 +474,7 @@ function renderNetworkSummary(container, state) {
   const onlineCount = state.nodes.filter(n => n.status !== 'disabled').length;
   const downLinksCount = state.links.filter(l => l.status === 'down').length;
 
-  container.innerHTML = `
+  const html = `
     <div class="card">
       <div class="card-header">
         <span class="card-title">${getIcon('info')} Network Summary</span>
@@ -472,7 +522,9 @@ function renderNetworkSummary(container, state) {
     </div>
   `;
 
-  document.getElementById('btn-load-sample-insp')?.addEventListener('click', loadSampleTopology);
+  if (!drawInspector(container, html, 'summary')) return;
+
+  document.getElementById('btn-load-sample-insp')?.addEventListener('click', () => loadSampleTopology());
 }
 
 /**
@@ -497,6 +549,16 @@ function bindRoutingEvents() {
 
     if (srcId === dstId) {
       showToast('Source and destination cannot be the same device.', 'warning');
+      return;
+    }
+
+    if (isBlockedByFirewall(srcId)) {
+      const label = getNode(srcId)?.label;
+      showToast(`Firewall dropped the packet: ${label} is blocked.`, 'danger');
+      addLog('security', `[FIREWALL] Packet from ${label} dropped: the device is blocked.`);
+      state.ui.lastComputedRoute = null;
+      renderRouteResultCard(null);
+      renderCanvas();
       return;
     }
 
@@ -674,7 +736,12 @@ function updateSecurityPanel(state) {
   const attackerSelect = document.getElementById('sec-attacker-select');
   const targetSelect = document.getElementById('sec-target-select');
 
-  if (attackerSelect && attackerSelect.options.length <= 1) {
+  // Rebuild the lists only when the devices themselves have changed
+  const deviceKey = JSON.stringify(state.nodes.map(n => [n.id, n.label, n.ip, n.type]));
+  if (attackerSelect && targetSelect && attackerSelect.dataset.deviceKey !== deviceKey) {
+    attackerSelect.dataset.deviceKey = deviceKey;
+    const previousAttacker = attackerSelect.value;
+    const previousTarget = targetSelect.value;
     attackerSelect.innerHTML = '';
     targetSelect.innerHTML = '';
 
@@ -698,6 +765,10 @@ function updateSecurityPanel(state) {
 
     const srv1 = state.nodes.find(n => n.label === 'Server-1');
     if (srv1) targetSelect.value = srv1.id;
+
+    // Keep the user's earlier choice if that device still exists
+    if (state.nodes.some(n => n.id === previousAttacker)) attackerSelect.value = previousAttacker;
+    if (state.nodes.some(n => n.id === previousTarget && n.type === 'server')) targetSelect.value = previousTarget;
   }
 
   // Attack status buttons
@@ -789,9 +860,10 @@ window.mitigateAlert = function (alertId) {
   const alert = state.alerts.find(a => a.id === alertId);
   if (!alert) return;
 
-  const attackerId = state.sim.attack?.sourceId || state.nodes.find(n => alert.message.includes(n.label))?.id;
-  if (attackerId) {
-    applyFirewallBlock(attackerId, alertId, 'Manual mitigation from alert card.');
+  if (getNode(alert.attackerId)) {
+    applyFirewallBlock(alert.attackerId, alertId, 'Manual mitigation from alert card.');
+  } else {
+    updateAlert(alertId, { mitigated: true, mitigationText: 'Resolved: attacker is no longer in the network.' });
   }
 };
 
@@ -985,7 +1057,7 @@ async function renderSavedTopologiesList() {
   }
 
   container.innerHTML = topologies.map(item => {
-    const safeId = escapeHTML(item.id).replace(/'/g, '&#39;');
+    const safeId = escapeHTML(item.id);
     const badge = item.source === 'backend' ? ' · JSON API' : ' · Local';
     return `
       <div style="display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--r-sm); margin-bottom: 8px;">
@@ -996,12 +1068,19 @@ async function renderSavedTopologiesList() {
           </div>
         </div>
         <div style="display: flex; gap: 8px;">
-          <button class="btn btn-primary btn-sm" onclick="window.loadSlot('${safeId}')">Load</button>
-          <button class="btn btn-secondary btn-sm" onclick="window.deleteSlot('${safeId}')">${getIcon('trash')}</button>
+          <button class="btn btn-primary btn-sm" data-load-slot="${safeId}">Load</button>
+          <button class="btn btn-secondary btn-sm" data-delete-slot="${safeId}" aria-label="Delete ${escapeHTML(item.name)}">${getIcon('trash')}</button>
         </div>
       </div>
     `;
   }).join('');
+
+  container.querySelectorAll('[data-load-slot]').forEach(btn => {
+    btn.addEventListener('click', () => window.loadSlot(btn.dataset.loadSlot));
+  });
+  container.querySelectorAll('[data-delete-slot]').forEach(btn => {
+    btn.addEventListener('click', () => window.deleteSlot(btn.dataset.deleteSlot));
+  });
 }
 
 window.loadSlot = async function (slotName) {
